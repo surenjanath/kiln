@@ -299,6 +299,56 @@ pub struct ExecOutcome {
     pub stderr: String,
 }
 
+async fn run_program_in_sandbox(
+    root: &StdPath,
+    env_dir: &StdPath,
+    program: &str,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<ExecOutcome, String> {
+    let _ = std::fs::create_dir_all(env_dir.join("tmp"));
+    let timeout_dur = Duration::from_secs(timeout_secs.clamp(1, MAX_TIMEOUT_SECS));
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(root)
+        .env("HOME", env_dir)
+        .env("TMPDIR", env_dir.join("tmp"))
+        .env("TEMP", env_dir.join("tmp"))
+        .env("KILN_SANDBOX", root)
+        .env("CI", "true")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+
+    let t0 = Instant::now();
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn {program}: {e}"))?;
+
+    match tokio::time::timeout(timeout_dur, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            let code = out.status.code().unwrap_or(-1);
+            Ok(ExecOutcome {
+                ok: out.status.success(),
+                exit_code: code,
+                timed_out: false,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                stdout: truncate_output(&out.stdout),
+                stderr: truncate_output(&out.stderr),
+            })
+        }
+        Ok(Err(e)) => Err(format!("command execution error: {e}")),
+        Err(_) => Ok(ExecOutcome {
+            ok: false,
+            exit_code: 124,
+            timed_out: true,
+            duration_ms: t0.elapsed().as_millis() as u64,
+            stdout: String::new(),
+            stderr: format!("Command timed out after {}s", timeout_dur.as_secs()),
+        }),
+    }
+}
+
 pub async fn exec_in_sandbox(
     root: &StdPath,
     env_dir: &StdPath,
@@ -561,22 +611,20 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
         let mut checked = Vec::new();
         let mut node_missing = false;
         for jf in &js_files {
-            let cmd = format!("node --check \"{}\"", jf.path.replace('"', "\\\""));
-            match exec_in_sandbox(root, env_dir, &cmd, 10).await {
+            match run_program_in_sandbox(root, env_dir, "node", &["--check", &jf.path], 10).await {
                 Ok(out) if out.ok => checked.push(jf.path.clone()),
                 Ok(out) => {
                     let msg = out.stderr.trim();
-                    if msg.contains("not found") || msg.contains("not recognized") {
-                        node_missing = true;
-                        break;
-                    }
                     bad.push(format!(
                         "{}: {}",
                         jf.path,
                         msg.lines().take(3).collect::<Vec<_>>().join(" | ")
                     ));
                 }
-                Err(e) => bad.push(format!("{}: {e}", jf.path)),
+                Err(_) => {
+                    node_missing = true;
+                    break;
+                }
             }
         }
         if !node_missing {
@@ -598,8 +646,7 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
         (n.ends_with(".mjs") || n.ends_with(".js"))
             && (n.contains("test") || n.contains("spec") || n.contains("verify"))
     }) {
-        let cmd = format!("node \"{}\"", tf.path.replace('"', "\\\""));
-        if let Ok(out) = exec_in_sandbox(root, env_dir, &cmd, 20).await {
+        if let Ok(out) = run_program_in_sandbox(root, env_dir, "node", &[&tf.path], 20).await {
             let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
             checks.push(CheckItem {
                 name: format!("Run {}", tf.path),
@@ -625,8 +672,15 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
         })
         .collect();
     if !py_tests.is_empty() {
-        let cmd = "python3 -m unittest discover -v";
-        if let Ok(out) = exec_in_sandbox(root, env_dir, cmd, 25).await {
+        if let Ok(out) = run_program_in_sandbox(
+            root,
+            env_dir,
+            "python3",
+            &["-m", "unittest", "discover", "-v"],
+            25,
+        )
+        .await
+        {
             let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
             checks.push(CheckItem {
                 name: "Python unittest".into(),
