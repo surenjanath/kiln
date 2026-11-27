@@ -262,6 +262,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/agents/{id}/warm", post(agents_api::warm_agent))
         .route("/kiln/tools/execute", post(agents_api::run_tool))
         .route("/kiln/config", get(agents_api::get_config))
+        .route("/kiln/config/server", put(agents_api::update_server_config))
         .route("/kiln/config/model", put(agents_api::update_model_config))
         .route("/kiln/benchmark/tune", post(bench_tune::benchmark_tune))
         .route(
@@ -600,9 +601,31 @@ async fn proxy(
         })
 }
 
+fn detect_power_status() -> Value {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let on_battery = text.contains("Battery Power");
+            let pct = text.split('%').next().and_then(|before| {
+                before
+                    .rsplit(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .and_then(|n| n.parse::<u32>().ok())
+            });
+            return json!({ "on_battery": on_battery, "battery_pct": pct });
+        }
+    }
+    json!({ "on_battery": false, "battery_pct": null })
+}
+
 async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
     let backends = st.sup.status().await;
     let reg = st.registry.read().await;
+    let cfg = st.sup.config_snapshot();
     let servable = reg.models.values().filter(|m| m.servable()).count();
     let rss_total: u64 = backends.iter().filter_map(|b| b.rss_bytes).sum();
     Json(json!({
@@ -613,6 +636,8 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
         "arch": std::env::consts::ARCH,
         "repo": version::REPO,
         "releases_url": version::RELEASES_URL,
+        "default_model": cfg.server.default_model,
+        "power": detect_power_status(),
         "uptime_secs": st.started.elapsed().as_secs(),
         "llama_server": st.sup.llama,
         "memory_budget_bytes": st.sup.budget(),

@@ -42,6 +42,8 @@ pub struct ServerConfig {
     pub memory_budget_gb: Option<f64>,
     #[serde(default)]
     pub model_dirs: Vec<PathBuf>,
+    /// User's chosen default model for Chat, Swarm, Gems & Arena.
+    pub default_model: Option<String>,
     /// Models to warm and load immediately at server startup.
     #[serde(default)]
     pub preload: Vec<String>,

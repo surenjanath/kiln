@@ -2,16 +2,33 @@
 
 // ============ MODELS, DASHBOARD, TUNER, DOCTOR, HF HUB, ABOUT & BOOT ============
 async function loadModels() {
-  const r = await fetch(originUrl + '/kiln/models').then(x => x.json());
+  const [r, cfgRes] = await Promise.all([
+    fetch(originUrl + '/kiln/models').then(x => x.json()),
+    fetch(originUrl + '/kiln/config').then(x => x.json()).catch(() => ({})),
+  ]);
   allModels = r.models || [];
+  const cfgDef = cfgRes?.config?.server?.default_model || '';
+  if (cfgDef) {
+    userDefaultModel = cfgDef;
+    localStorage.setItem('kiln_default_model', cfgDef);
+  }
   const servable = allModels.filter(m => m.servable);
-  for (const selId of ['#model-select', '#g-model', '#g-gen-model', '#swarm-orch-model']) {
+  const preferredDefault = userDefaultModel
+    || localStorage.getItem('kiln_model')
+    || servable.find(m => m.loaded)?.name
+    || servable[0]?.name
+    || '';
+
+  for (const selId of ['#model-select', '#g-model', '#g-gen-model', '#swarm-orch-model', '#pref-default-model']) {
     const sel = $(selId); if (!sel) continue;
-    const prev = sel.value || localStorage.getItem('kiln_model') || 'ornith:35b';
+    const prev = selId === '#pref-default-model'
+      ? (userDefaultModel || preferredDefault)
+      : (sel.value || preferredDefault);
     sel.replaceChildren();
     for (const m of servable) {
       const tag = m.is_moe ? ' · MoE Fast' : '';
-      const label = `${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
+      const star = m.name === userDefaultModel ? '★ ' : '';
+      const label = `${star}${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
       sel.add(new Option(label, m.name, false, m.name === prev));
     }
     if (!sel.value && servable.length) sel.value = servable[0].name;
@@ -27,6 +44,9 @@ async function loadModels() {
       wSel.add(new Option(label, m.name, false, m.name === prevW));
     }
   }
+  if ($('#pref-preload-default') && Array.isArray(cfgRes?.config?.server?.preload)) {
+    $('#pref-preload-default').checked = cfgRes.config.server.preload.length > 0 || !cfgDef;
+  }
   if (typeof updateSwarmHint === 'function') updateSwarmHint();
   updateModelMeta();
   populateArenaSelectors();
@@ -37,8 +57,22 @@ function updateModelMeta() {
   if (!m) return;
   localStorage.setItem('kiln_model', m.name);
   $('#model-meta').textContent = [m.arch, m.quant, m.is_moe ? 'MoE' : 'Dense', m.loaded ? 'LOADED' : 'idle'].filter(Boolean).join(' · ');
+  const starBtn = $('#btn-set-default-model');
+  if (starBtn) {
+    const isDef = m.name === userDefaultModel;
+    starBtn.classList.toggle('is-default', isDef);
+    starBtn.textContent = isDef ? '★ Default' : '☆ Set Default';
+  }
 }
 $('#model-select').onchange = updateModelMeta;
+$('#btn-set-default-model').onclick = () => {
+  const name = $('#model-select')?.value;
+  if (name) saveDefaultModel(name, $('#pref-preload-default')?.checked !== false);
+};
+$('#btn-pref-save-default').onclick = () => {
+  const name = $('#pref-default-model')?.value;
+  if (name) saveDefaultModel(name, $('#pref-preload-default')?.checked !== false);
+};
 
 $('#btn-warm').onclick = async () => {
   const name = $('#model-select').value; if (!name) return;
@@ -67,6 +101,23 @@ async function refreshStatus() {
     const rss = (st.memory_rss_bytes || st.memory_estimated_bytes || 0) / 1e9;
     const budget = (st.memory_budget_bytes || 1) / 1e9;
     $('#hdr-mem').textContent = `${rss.toFixed(1)} / ${budget.toFixed(0)} GB`;
+    if (st.default_model) {
+      userDefaultModel = st.default_model;
+      localStorage.setItem('kiln_default_model', st.default_model);
+    }
+    if (st.power) {
+      serverPowerState = st.power;
+      const pEl = $('#hdr-power');
+      if (pEl) {
+        if (st.power.on_battery) {
+          pEl.style.display = 'inline-flex';
+          pEl.textContent = `🔋 ${st.power.battery_pct ?? '?'}% Battery · GPU throttled`;
+        } else {
+          pEl.style.display = 'none';
+        }
+      }
+      if (typeof updateSwarmHint === 'function') updateSwarmHint();
+    }
     if ($('#view-dash').classList.contains('active')) renderDashboard(st);
     if ($('#view-swarm').classList.contains('active') && (swarmState.phase === 'idle' || swarmState.phase === 'done')) renderSwarmLivebar();
   } catch {
@@ -147,11 +198,17 @@ function renderDashboard(st, reqs, cache) {
     const td5 = document.createElement('td'); td5.className = 'nowrap';
     if (m.servable) {
       const wrap = document.createElement('div'); wrap.className = 'row';
+      const isDef = m.name === userDefaultModel;
+      const star = document.createElement('button');
+      star.className = 'btn sm star-btn' + (isDef ? ' is-default' : '');
+      star.textContent = isDef ? '★' : '☆';
+      star.title = isDef ? 'Current Default Model' : 'Set as Default Model';
+      star.onclick = async () => { await saveDefaultModel(m.name, true); refreshDashboard(); };
       const btn = document.createElement('button'); btn.className = 'btn sm' + (m.loaded ? ' danger' : ''); btn.textContent = m.loaded ? 'Stop' : 'Load';
       btn.onclick = async () => { btn.disabled = true; await fetch(originUrl + (m.loaded ? '/kiln/stop' : '/kiln/warm'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, prefetch: false, load: true }) }); refreshDashboard(); };
       const tune = document.createElement('button'); tune.className = 'btn sm'; tune.textContent = 'Tune';
       tune.onclick = () => openModelTuner(m.name);
-      wrap.append(btn, tune); td5.appendChild(wrap);
+      wrap.append(star, btn, tune); td5.appendChild(wrap);
     }
     tr.append(td1, td2, td3, td4, td5); mb.appendChild(tr);
   }

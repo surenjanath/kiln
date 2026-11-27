@@ -416,6 +416,32 @@ pub async fn update_model_config(
 }
 
 #[derive(Deserialize)]
+pub struct ServerConfigReq {
+    pub default_model: Option<String>,
+    pub preload_default: Option<bool>,
+}
+
+/// `PUT /kiln/config/server` — set the user's persistent default model (and optional startup preload) in `kiln.toml`.
+pub async fn update_server_config(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<ServerConfigReq>,
+) -> Response {
+    let cfg = st
+        .sup
+        .set_server_defaults(req.default_model.clone(), req.preload_default);
+    let path = Config::default_path(&home_dir());
+    let saved = cfg.save(&path).is_ok();
+    Json(json!({
+        "default_model": cfg.server.default_model,
+        "preload": cfg.server.preload,
+        "saved": saved,
+        "path": path,
+        "config": cfg,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
 pub struct HfQuery {
     pub q: String,
 }

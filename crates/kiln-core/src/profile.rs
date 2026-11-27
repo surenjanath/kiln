@@ -256,15 +256,17 @@ pub fn args(
             "256",
         ]);
         push(&["--cache-ram", &p.cache_ram_mib.to_string()]);
-        // Keep slots resident for deterministic prefix-hash slot pinning and disk save/restore,
-        // and create balanced checkpoints so hybrid SSM/DeltaNet models reuse prefixes without
-        // excessive prefill checkpoint overhead.
+        // Keep slots resident for deterministic prefix-hash slot pinning and disk save/restore.
+        // Large dense Hybrid SSM models (e.g. 27B Qwen3.5/3.8) have ~150 MiB recurrent states per
+        // checkpoint, so use lighter checkpointing (4 checkpoints / 2048 min step) to eliminate
+        // multi-turn memory copy stalls while keeping fast prefix reuse.
+        let is_heavy_dense_ssm = p.hybrid_ssm && p.spec_type == "none" && model.size >= 14 * GIB;
         push(&[
             "--no-cache-idle-slots",
             "--ctx-checkpoints",
-            "16",
+            if is_heavy_dense_ssm { "4" } else { "16" },
             "--checkpoint-min-step",
-            "1024",
+            if is_heavy_dense_ssm { "2048" } else { "1024" },
         ]);
         push(&["--spec-type", &p.spec_type]);
         if p.spec_type == "ngram-map-k4v" {

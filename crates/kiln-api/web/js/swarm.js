@@ -141,16 +141,30 @@ function updateSwarmHint() {
   if (m.is_moe || m.size < 4.5e9) {
     el.textContent = `⚡ ${m.name} scales fast to 4 parallel sandbox workers`;
     el.style.color = 'var(--ok)';
-    if (banner) banner.style.display = 'none';
+    if (banner) {
+      if (serverPowerState?.on_battery) {
+        banner.replaceChildren();
+        const msg = document.createElement('span');
+        msg.style.color = 'var(--fire-1)';
+        msg.textContent = `🔋 MacBook is on Battery Power (${serverPowerState.battery_pct ?? '?'}%) — macOS throttles Apple Silicon GPU ~2–3× on battery. Plug in AC power for full 400 GB/s speed.`;
+        banner.appendChild(msg);
+        banner.style.display = 'flex';
+      } else {
+        banner.style.display = 'none';
+      }
+    }
   } else if (m.size >= 13e9) {
     const gb = (m.size / 1e9).toFixed(1);
-    el.textContent = `⚠ Dense ${gb} GB model (~2–4 tok/s × ${maxW} workers)`;
+    el.textContent = `⚠ Dense ${gb} GB model${serverPowerState?.on_battery ? ' · 🔋 Battery throttled' : ''}`;
     el.style.color = 'var(--fire-1)';
     if (banner) {
       banner.replaceChildren();
       const msg = document.createElement('span');
       msg.style.color = 'var(--text-dim)';
-      msg.textContent = `⚡ Speed Tip: ${m.name} is a ${gb} GB dense model (GPU reads all ${gb} GB every token, so ${maxW} parallel workers share bandwidth at ~2–4 tok/s each).`;
+      const battNote = serverPowerState?.on_battery
+        ? ` 🔋 Also on ${serverPowerState.battery_pct ?? '?'}% Battery (macOS throttles GPU ~3× — plug in power for ~13 tok/s!).`
+        : '';
+      msg.textContent = `⚡ Speed Tip: ${m.name} is a ${gb} GB dense model (GPU reads all ${gb} GB per token).${battNote}`;
       const acts = document.createElement('div');
       acts.className = 'row wrap';
       acts.style.gap = '6px';
@@ -992,31 +1006,40 @@ $('#btn-run-swarm').onclick = async () => {
 
       try {
         for (let turn = 0; turn < maxTurns; turn++) {
-          const res = await streamCompletion({
-            model: workerModel,
-            tools: sandboxOn ? SANDBOX_TOOL_DEFS : undefined,
-            temperature: sandboxOn ? 0.25 : 0.35,
-            max_tokens: sandboxOn ? perTurnCap : 1200,
-            think: false,
-            signal: swarmAbort.signal,
-            messages: msgs,
-            onUpdate: ({ content, liveTps, toolName, toolBytes }) => {
-              w.tps = liveTps;
-              if (toolName && !content) {
-                const kb = (toolBytes / 1024).toFixed(1);
-                outEl.textContent = (combinedLog ? combinedLog + '\n\n' : '') + `⚡ Writing ${toolName} (${kb} KB streamed)…`;
-                metaEl.textContent = `${toolName} · ${liveTps.toFixed(1)} t/s`;
-              } else {
-                outEl.textContent = (combinedLog ? combinedLog + '\n\n' : '') + content;
-                metaEl.textContent = `${liveTps.toFixed(1)} t/s…`;
-              }
-              if (performance.now() - lastLiveTick > 450) {
-                lastLiveTick = performance.now();
-                swarmState.aggTps = swarmState.workers.reduce((acc, x) => acc + (x.tps || 0), 0);
-                renderSwarmLivebar();
-              }
-            },
-          });
+          let res;
+          for (let tryN = 0; tryN < 2; tryN++) {
+            try {
+              res = await streamCompletion({
+                model: workerModel,
+                tools: sandboxOn ? SANDBOX_TOOL_DEFS : undefined,
+                temperature: sandboxOn ? 0.25 : 0.35,
+                max_tokens: sandboxOn ? perTurnCap : 1200,
+                think: false,
+                signal: swarmAbort.signal,
+                messages: msgs,
+                onUpdate: ({ content, liveTps, toolName, toolBytes }) => {
+                  w.tps = liveTps;
+                  if (toolName && !content) {
+                    const kb = (toolBytes / 1024).toFixed(1);
+                    outEl.textContent = (combinedLog ? combinedLog + '\n\n' : '') + `⚡ Writing ${toolName} (${kb} KB streamed)…`;
+                    metaEl.textContent = `${toolName} · ${liveTps.toFixed(1)} t/s`;
+                  } else {
+                    outEl.textContent = (combinedLog ? combinedLog + '\n\n' : '') + content;
+                    metaEl.textContent = `${liveTps.toFixed(1)} t/s…`;
+                  }
+                  if (performance.now() - lastLiveTick > 450) {
+                    lastLiveTick = performance.now();
+                    swarmState.aggTps = swarmState.workers.reduce((acc, x) => acc + (x.tps || 0), 0);
+                    renderSwarmLivebar();
+                  }
+                },
+              });
+              break;
+            } catch (e) {
+              if (e.name === 'AbortError' || tryN === 1) throw e;
+              metaEl.textContent = 'retrying…';
+            }
+          }
 
           w.tps = res.hud.tps || w.tps;
           w.evalN += res.hud.eval_n;
@@ -1045,7 +1068,10 @@ $('#btn-run-swarm').onclick = async () => {
               }
               combinedLog += `\n\n> \`${tc.name}\` → ${toolOut.ok === false ? 'FAILED' : 'OK'}${toolOut.path ? ` (${toolOut.path})` : ''}${snippet}`;
               outEl.textContent = combinedLog;
-              msgs.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(toolOut) });
+              // Trim huge tool outputs fed back into LLM context to avoid slow multi-turn prompt re-eval on large dense models
+              let compactOut = JSON.stringify(toolOut);
+              if (compactOut.length > 1800) compactOut = compactOut.slice(0, 1780) + '…"}';
+              msgs.push({ role: 'tool', tool_call_id: tc.id, content: compactOut });
             }
             continue;
           }

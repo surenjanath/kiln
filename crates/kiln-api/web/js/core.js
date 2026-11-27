@@ -21,6 +21,33 @@ let pendingAttachments = [];
 let abortCtrl = null;
 let tuningModel = null;
 let chatScratchSandboxId = null;
+let userDefaultModel = localStorage.getItem('kiln_default_model') || '';
+let serverPowerState = { on_battery: false, battery_pct: null };
+
+async function saveDefaultModel(modelName, preloadDefault = true) {
+  if (!modelName) return;
+  try {
+    const r = await fetch(originUrl + '/kiln/config/server', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ default_model: modelName, preload_default: preloadDefault }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    userDefaultModel = modelName;
+    localStorage.setItem('kiln_default_model', modelName);
+    localStorage.setItem('kiln_model', modelName);
+    for (const selId of ['#model-select', '#swarm-orch-model', '#g-model', '#g-gen-model', '#pref-default-model']) {
+      const sel = $(selId);
+      if (sel && Array.from(sel.options).some(o => o.value === modelName)) sel.value = modelName;
+    }
+    if (typeof updateModelMeta === 'function') updateModelMeta();
+    if (typeof updateSwarmHint === 'function') updateSwarmHint();
+    if (typeof renderSwarmDiagram === 'function') renderSwarmDiagram();
+    showToast(`★ Default model saved to kiln.toml: ${modelName}`, 'ok');
+  } catch (e) {
+    showToast('Failed to save default model: ' + e.message, 'err');
+  }
+}
 
 function saveChats() { localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats.slice(0, 60))); }
 function currentChat() {
@@ -325,6 +352,16 @@ function renderMarkdownSafe(container, text) {
           }
         };
         acts.appendChild(rn);
+      }
+      const lineCount = code.split('\n').length;
+      if (lineCount > 28) {
+        wrap.classList.add('collapsed');
+        const exp = document.createElement('button'); exp.className = 'btn sm'; exp.textContent = `Expand (${lineCount}L)`;
+        exp.onclick = () => {
+          const isCol = wrap.classList.toggle('collapsed');
+          exp.textContent = isCol ? `Expand (${lineCount}L)` : 'Collapse';
+        };
+        acts.appendChild(exp);
       }
       const cp = document.createElement('button'); cp.className = 'btn sm'; cp.textContent = 'Copy';
       cp.onclick = () => { navigator.clipboard.writeText(code); cp.textContent = '✓'; showToast('Code copied', 'ok'); setTimeout(() => cp.textContent = 'Copy', 1200); };

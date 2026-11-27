@@ -27,7 +27,7 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.8.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.9.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
@@ -41,7 +41,8 @@
     </nav>
 
     <div class="top-right">
-      <button class="btn sm" id="btn-theme" title="Color Theme &amp; Studio Settings">🎨 Theme</button>
+      <span class="pill" id="hdr-power" style="display:none;border-color:color-mix(in srgb,var(--fire-1) 50%,transparent);color:var(--fire-1)" title="macOS throttles Apple Silicon GPU ~2–3× on Battery Power. Plug in AC power for full 400 GB/s inference speed."></span>
+      <button class="btn sm" id="btn-theme" title="Default Model, Color Theme &amp; Studio Settings">⚙️ Settings</button>
       <button class="btn sm" id="btn-cmdk" title="Quick Switcher (Cmd+K)">⌘K</button>
       <span class="pill" id="hdr-status"><span class="dot live" id="hdr-dot"></span><span id="hdr-text">connecting…</span></span>
       <span class="pill" id="hdr-mem">— GB</span>
@@ -85,6 +86,7 @@
             <button class="btn sm" id="btn-ag-clear" title="Switch back to raw model chat">×</button>
           </div>
           <select class="input" id="model-select" aria-label="Model"></select>
+          <button class="btn sm star-btn" id="btn-set-default-model" title="Set this model as your permanent default across Chat, Swarm, Gems &amp; kiln.toml">☆ Set Default</button>
           <button class="btn sm" id="btn-warm">Warm</button>
           <button class="btn sm danger" id="btn-unload">Unload</button>
           <button class="btn sm" id="btn-toggle-sys" title="Custom System Prompt for this chat">⚙️ System</button>
@@ -685,8 +687,16 @@
 <!-- Color Theme & Studio Preferences Dialog -->
 <dialog id="dlg-theme" closedby="any" aria-label="Appearance and Studio Settings">
   <div class="row between" style="margin-bottom:14px">
-    <strong>🎨 Appearance &amp; Studio Settings</strong>
+    <strong>⚙️ Default Model, Appearance &amp; Studio Settings</strong>
     <button class="btn sm" onclick="closeTopLayer(document.getElementById('dlg-theme'))">Close</button>
+  </div>
+  <div class="field" style="margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid var(--border-hi);background:var(--bg)">
+    <label>★ Default Model (Saved to <code style="font-family:var(--mono)">~/.config/kiln/kiln.toml</code>)</label>
+    <div class="row wrap" style="gap:8px;margin-top:4px">
+      <select class="input" id="pref-default-model" style="flex:1;min-width:220px;font-family:var(--mono)"></select>
+      <button class="btn fire sm" id="btn-pref-save-default">Save Default</button>
+    </div>
+    <label class="toggle" style="font-size:12px;color:var(--text-dim);margin-top:6px"><input type="checkbox" id="pref-preload-default" checked> Preload my default model automatically on Kiln startup</label>
   </div>
   <div class="field" style="margin-bottom:14px">
     <label>Color Theme (8 Curated Palettes)</label>

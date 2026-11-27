@@ -282,6 +282,28 @@ impl Supervisor {
         cfg.clone()
     }
 
+    pub fn set_server_defaults(
+        &self,
+        default_model: Option<String>,
+        preload_default: Option<bool>,
+    ) -> Config {
+        let mut cfg = self.config.write().unwrap();
+        let cleaned = default_model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        cfg.server.default_model = cleaned.clone();
+        if let Some(do_preload) = preload_default {
+            if do_preload {
+                if let Some(m) = cleaned {
+                    cfg.server.preload = vec![m];
+                }
+            } else {
+                cfg.server.preload.clear();
+            }
+        }
+        cfg.clone()
+    }
+
     fn pidfile(&self, model: &str) -> PathBuf {
         self.cache_dir
             .join("run")

@@ -200,6 +200,13 @@ function renderSwarmLivebar() {
   );
 }
 
+function shortModelLabel(name, maxLen = 14) {
+  let s = String(name || 'model').trim();
+  // Strip hf.co/<org>/ or hf:<org>/ prefix so long HF model IDs fit neatly inside diagram boxes
+  s = s.replace(/^hf\.co\/[^/]+\//i, '').replace(/^hf:[^/]+\//i, '').replace(/:latest$/i, '');
+  return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
+}
+
 function renderSwarmDiagram() {
   renderSwarmLivebar();
   renderSwarmPhases();
@@ -208,8 +215,10 @@ function renderSwarmDiagram() {
 
   const maxW = Math.min(4, Math.max(1, parseInt($('#swarm-max-workers')?.value || defaultSwarmMax, 10) || 4));
   const sandboxOn = ($('#swarm-sandbox-mode')?.checked ?? true);
-  const orchName = ($('#swarm-orch-model')?.value || 'ornith:35b').slice(0, 17);
-  const workName = ($('#swarm-worker-model')?.value || orchName).slice(0, 17);
+  const rawOrch = $('#swarm-orch-model')?.value || userDefaultModel || 'model';
+  const rawWork = $('#swarm-worker-model')?.value || rawOrch;
+  const orchName = shortModelLabel(rawOrch, 13);
+  const workName = shortModelLabel(rawWork, 15);
   const ph = swarmState.phase;
   const workers = swarmState.workers.length ? swarmState.workers : Array.from({ length: maxW }, (_, i) => ({
     id: i, role: `Worker ${i + 1}`, status: 'idle', tps: 0, cachePct: null, evalN: 0, activeTool: null, filesWritten: 0, cmdsRun: 0, elapsedMs: 0,
@@ -313,14 +322,14 @@ function renderSwarmDiagram() {
   // 5. SANDBOX ENVIRONMENT CONTAINER + BIDIRECTIONAL BUS (when Sandbox Mode ON)
   if (sandboxOn) {
     const sbX = 468, sbW = 498, sbH = 74;
-    const sbId = swarmState.sandboxId ? swarmState.sandboxId : 'ISOLATED WORKSPACE';
+    const sbId = swarmState.sandboxId ? swarmState.sandboxId.slice(0, 16) : 'ISOLATED WORKSPACE';
     const fCount = (swarmState.sandboxFiles || []).length;
     const cCount = swarmState.cmdsRun || 0;
     const anyToolActive = workers.some(w => w.status === 'running' && w.activeTool) || ph === 'testing';
     const sbPassed = swarmState.verifyReport?.passed === true;
     const sbFailed = swarmState.verifyReport && !swarmState.verifyReport.passed;
     const sbCls = anyToolActive ? 'now clickable' : sbPassed ? 'pinned clickable' : sbFailed ? 'errbox clickable' : 'clickable';
-    const sbTitle = `SANDBOX ENVIRONMENT · ${sbId}`;
+    const sbTitle = `SANDBOX · ${sbId}`;
     const sbSub = `${fCount} FILES · ${cCount} COMMANDS · ${sbPassed ? '✓ ALL TESTS PASSED' : sbFailed ? '⚠ CHECKS FAILED' : anyToolActive ? 'EXECUTING CODE…' : 'WRITE / EXEC / LIVE PREVIEW'}`;
 
     // Vertical bidirectional conduits between Parallel Workers cluster <-> Sandbox

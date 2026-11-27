@@ -581,7 +581,13 @@ function buildMsgEl(m, idx) {
       if (typeof idx === 'number') {
         const fk = document.createElement('button'); fk.className = 'btn sm'; fk.textContent = '⑂ Fork'; fk.title = 'Branch a new chat from this point';
         fk.onclick = () => forkChatAt(idx);
-        acts.appendChild(fk);
+        const sw = document.createElement('button'); sw.className = 'btn sm'; sw.textContent = '⚡ Swarm'; sw.title = 'Send this message to Swarm Studio';
+        sw.onclick = () => {
+          $('#swarm-task').value = (m.content || '').slice(0, 2000);
+          switchTab('swarm');
+          showToast('Loaded into Swarm Studio — click Enhance or Run!', 'ok');
+        };
+        acts.append(fk, sw);
       }
       if (typeof idx === 'number' && idx === currentChat().messages.length - 1) {
         const rg = document.createElement('button'); rg.className = 'btn sm'; rg.textContent = '↻ Regen';
@@ -706,6 +712,7 @@ async function sendMessage(overrideText) {
 
   try {
     let turn = 0;
+    const tGenStart = performance.now();
     while (turn < 3) {
       turn++;
       const res = await streamCompletion({
@@ -713,8 +720,11 @@ async function sendMessage(overrideText) {
         onUpdate: ({ content, thinking, liveTps }) => {
           assistantMsg.content = content; assistantMsg.thinking = thinking;
           const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 110;
-          renderMarkdownSafe(liveCd, content || (thinking ? 'Thinking…' : ''));
-          $('#live-speed').textContent = `${liveTps.toFixed(1)} tok/s live`;
+          const elapsed = ((performance.now() - tGenStart) / 1000).toFixed(1);
+          renderMarkdownSafe(liveCd, content || (thinking ? `Thinking… (${elapsed}s)` : ''));
+          const cur = document.createElement('span'); cur.className = 'stream-cursor';
+          liveCd.appendChild(cur);
+          $('#live-speed').textContent = `${liveTps.toFixed(1)} tok/s · ${elapsed}s`;
           if (nearBottom) box.scrollTop = box.scrollHeight;
         }
       });

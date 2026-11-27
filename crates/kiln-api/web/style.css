@@ -223,7 +223,11 @@ select.input:focus, input.input:focus, textarea.input:focus { border-color: var(
   display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg-elev) 90%, transparent); flex-wrap: wrap;
 }
-.model-bar select { min-width: 210px; font-family: var(--mono); }
+.model-bar select { min-width: 190px; max-width: 270px; font-family: var(--mono); text-overflow: ellipsis; }
+.star-btn.is-default { border-color: color-mix(in srgb, var(--fire-1) 60%, transparent); color: var(--fire-1); background: color-mix(in srgb, var(--fire-1) 14%, var(--bg-card)); font-weight: 600; }
+.stream-cursor { display: inline-block; width: 7px; height: 15px; margin-left: 3px; vertical-align: -2px; border-radius: 2px; background: var(--fire-2); animation: k-blink .85s steps(2, end) infinite; }
+@keyframes k-blink { 50% { opacity: 0; } }
+.code-wrap.collapsed pre { max-height: 260px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent); mask-image: linear-gradient(to bottom, #000 72%, transparent); }
 .active-gem-banner {
   display: none; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 8px;
   background: color-mix(in srgb, var(--fire-2) 14%, transparent); border: 1px solid color-mix(in srgb, var(--fire-2) 38%, transparent); font-size: 12.5px;
