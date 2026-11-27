@@ -4,6 +4,7 @@
 fn main() {
     for watched in [
         "src",
+        "web",
         "../../Cargo.toml",
         "../../.git/HEAD",
         "../../.git/refs/heads",

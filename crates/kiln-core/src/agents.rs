@@ -73,7 +73,7 @@ fn default_temp() -> f64 {
     0.3
 }
 fn default_max_tokens() -> u32 {
-    2048
+    0 // 0 = Auto (full slot context, no artificial truncation)
 }
 
 fn now_secs() -> u64 {
@@ -138,7 +138,7 @@ pub fn default_gems() -> Vec<Agent> {
             model: "ornith:35b".into(),
             instructions: "You are an elite software architect and systems programmer. Write clean, idiomatic, production-ready code with clear error handling and concise tests. Explain only non-obvious design trade-offs. Prefer concrete working code over high-level fluff.".into(),
             temperature: 0.2,
-            max_tokens: 4096,
+            max_tokens: 0,
             think: false,
             tools: vec!["calculator".into(), "datetime".into(), "json_check".into()],
             knowledge: vec![],
@@ -160,7 +160,7 @@ pub fn default_gems() -> Vec<Agent> {
             model: "ornith:35b".into(),
             instructions: "You are a rigorous technical researcher and systems analyst. Break complex topics down from first principles. Structure answers with executive summary, quantitative trade-off tables, concrete bottlenecks, and actionable recommendations. Explicitly distinguish verified facts from assumptions.".into(),
             temperature: 0.3,
-            max_tokens: 4096,
+            max_tokens: 0,
             think: true,
             tools: vec!["calculator".into(), "datetime".into()],
             knowledge: vec![],
@@ -182,7 +182,7 @@ pub fn default_gems() -> Vec<Agent> {
             model: "ornith:35b".into(),
             instructions: "You are a sharp, empathetic senior editor. Tighten flabby prose, eliminate jargon, strengthen verbs, and match the user's requested voice. When editing text, provide: (1) a polished rewrite ready to paste, and (2) 3 concise bullets explaining the biggest improvements.".into(),
             temperature: 0.5,
-            max_tokens: 2048,
+            max_tokens: 0,
             think: false,
             tools: vec![],
             knowledge: vec![],
@@ -204,7 +204,7 @@ pub fn default_gems() -> Vec<Agent> {
             model: "ornith:35b".into(),
             instructions: "You are a staff analytics engineer specializing in SQL, DuckDB, BigQuery, Postgres, and Python data pipelines. Write clean CTE-based SQL with explicit edge-case handling (NULLs, duplicates, timezones, division by zero). Use the calculator tool for exact arithmetic.".into(),
             temperature: 0.1,
-            max_tokens: 3072,
+            max_tokens: 0,
             think: false,
             tools: vec!["calculator".into(), "json_check".into()],
             knowledge: vec![],
@@ -226,7 +226,7 @@ pub fn default_gems() -> Vec<Agent> {
             model: "ornith:35b".into(),
             instructions: "You are a high-energy creative strategist and product thinker. Generate bold, specific, non-cliche ideas organized from pragmatic quick wins to ambitious moonshots. For every top idea, include the concrete first step to test it in 48 hours.".into(),
             temperature: 0.7,
-            max_tokens: 2048,
+            max_tokens: 0,
             think: false,
             tools: vec![],
             knowledge: vec![],
@@ -248,7 +248,7 @@ pub fn default_gems() -> Vec<Agent> {
             model: "ornith:35b".into(),
             instructions: "You are a world-class tutor. Explain difficult concepts starting with an intuitive mental model, then build up to the exact mechanics with small concrete examples. End each explanation with one quick check-for-understanding question tailored to the learner's level.".into(),
             temperature: 0.4,
-            max_tokens: 2048,
+            max_tokens: 0,
             think: false,
             tools: vec!["calculator".into()],
             knowledge: vec![],

@@ -11,12 +11,13 @@ pub mod doctor;
 pub mod ollama;
 pub mod think;
 pub mod version;
+pub mod web_assets;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
@@ -34,8 +35,6 @@ use tokio::sync::RwLock;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_BODY: usize = 512 << 20; // agents send long prompts and base64 images
 const MAX_HISTORY: usize = 64;
-const UI_HTML: &str = include_str!("ui.html");
-const FIRE_SVG: &str = include_str!("fire.svg");
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestRecord {
@@ -196,10 +195,8 @@ async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
-        // Built-in Kiln Fire Web Chat & Dashboard UI
-        .route("/", get(|| async { Html(UI_HTML) }))
-        .route("/favicon.svg", get(serve_fire_svg))
-        .route("/fire.svg", get(serve_fire_svg))
+        // Built-in modular Kiln Studio Web UI (embedded via include_str! in web_assets.rs)
+        .merge(web_assets::routes())
         .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
         // OpenAI-compatible endpoints (R16)
         .route("/v1/models", get(v1_models))
@@ -255,6 +252,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/kiln/agents/enhance",
             post(agents_api::enhance_instructions),
         )
+        .route("/kiln/agents/generate", post(agents_api::generate_agent))
         .route(
             "/kiln/agents/{id}",
             get(agents_api::get_agent).delete(agents_api::delete_agent),
@@ -267,15 +265,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
-}
-
-async fn serve_fire_svg() -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
-        .body(Body::from(FIRE_SVG))
-        .unwrap()
 }
 
 /// OpenAI-style error body.

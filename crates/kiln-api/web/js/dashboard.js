@@ -1,0 +1,421 @@
+'use strict';
+
+// ============ MODELS, DASHBOARD, TUNER, DOCTOR, HF HUB, ABOUT & BOOT ============
+async function loadModels() {
+  const r = await fetch(originUrl + '/kiln/models').then(x => x.json());
+  allModels = r.models || [];
+  const servable = allModels.filter(m => m.servable);
+  for (const selId of ['#model-select', '#g-model', '#g-gen-model', '#swarm-orch-model']) {
+    const sel = $(selId); if (!sel) continue;
+    const prev = sel.value || localStorage.getItem('kiln_model') || 'ornith:35b';
+    sel.replaceChildren();
+    for (const m of servable) {
+      const tag = m.is_moe ? ' · MoE Fast' : '';
+      const label = `${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
+      sel.add(new Option(label, m.name, false, m.name === prev));
+    }
+    if (!sel.value && servable.length) sel.value = servable[0].name;
+  }
+  const wSel = $('#swarm-worker-model');
+  if (wSel) {
+    const prevW = wSel.value || '';
+    wSel.replaceChildren();
+    wSel.add(new Option('Same as Orchestrator (Shared KV)', '', false, prevW === ''));
+    for (const m of servable) {
+      const tag = m.is_moe ? ' · MoE Fast' : (m.size < 4e9 ? ' · Fast' : '');
+      const label = `${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
+      wSel.add(new Option(label, m.name, false, m.name === prevW));
+    }
+  }
+  if (typeof updateSwarmHint === 'function') updateSwarmHint();
+  updateModelMeta();
+  populateArenaSelectors();
+}
+
+function updateModelMeta() {
+  const m = allModels.find(x => x.name === $('#model-select').value);
+  if (!m) return;
+  localStorage.setItem('kiln_model', m.name);
+  $('#model-meta').textContent = [m.arch, m.quant, m.is_moe ? 'MoE' : 'Dense', m.loaded ? 'LOADED' : 'idle'].filter(Boolean).join(' · ');
+}
+$('#model-select').onchange = updateModelMeta;
+
+$('#btn-warm').onclick = async () => {
+  const name = $('#model-select').value; if (!name) return;
+  const btn = $('#btn-warm'); btn.disabled = true; btn.textContent = 'Warming…';
+  try {
+    const r = await fetch(originUrl + '/kiln/warm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: name, prefetch: true, load: true }) }).then(x => x.json());
+    btn.textContent = `Ready (${r.load_ms}ms)`;
+    await Promise.all([loadModels(), refreshStatus()]);
+    setTimeout(() => btn.textContent = 'Warm / Load', 1600);
+  } finally { btn.disabled = false; }
+};
+$('#btn-unload').onclick = async () => {
+  const name = $('#model-select').value; if (!name) return;
+  await fetch(originUrl + '/kiln/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: name }) });
+  await Promise.all([loadModels(), refreshStatus()]);
+};
+
+async function refreshStatus() {
+  try {
+    const st = await fetch(originUrl + '/kiln/status').then(x => x.json());
+    $('#hdr-ver').textContent = 'v' + st.version;
+    const loaded = st.loaded || [];
+    const busy = loaded.some(b => b.inflight > 0);
+    $('#hdr-dot').className = 'dot ' + (busy ? 'hot' : 'live');
+    $('#hdr-text').textContent = loaded.length ? `${loaded[0].model}${loaded.length > 1 ? ` +${loaded.length - 1}` : ''}` : 'ready (idle)';
+    const rss = (st.memory_rss_bytes || st.memory_estimated_bytes || 0) / 1e9;
+    const budget = (st.memory_budget_bytes || 1) / 1e9;
+    $('#hdr-mem').textContent = `${rss.toFixed(1)} / ${budget.toFixed(0)} GB`;
+    if ($('#view-dash').classList.contains('active')) renderDashboard(st);
+    if ($('#view-swarm').classList.contains('active') && (swarmState.phase === 'idle' || swarmState.phase === 'done')) renderSwarmLivebar();
+  } catch {
+    $('#hdr-dot').className = 'dot'; $('#hdr-text').textContent = 'offline';
+  }
+}
+
+async function refreshDashboard() {
+  const [st, reqs, cache] = await Promise.all([
+    fetch(originUrl + '/kiln/status').then(x => x.json()),
+    fetch(originUrl + '/kiln/metrics').then(x => x.json()),
+    fetch(originUrl + '/kiln/cache').then(x => x.json()),
+  ]);
+  await loadModels();
+  renderDashboard(st, reqs, cache);
+}
+
+function renderDashboard(st, reqs, cache) {
+  const rss = (st.memory_rss_bytes || st.memory_estimated_bytes || 0) / 1e9;
+  const budget = (st.memory_budget_bytes || 1) / 1e9;
+  $('#d-mem').textContent = rss.toFixed(1) + ' GB';
+  $('#d-mem-sub').textContent = `of ${budget.toFixed(1)} GB budget (${st.llama_server?.version || ''})`;
+  $('#d-mem-bar').style.width = Math.min(100, (rss / budget) * 100) + '%';
+
+  const loaded = st.loaded || [];
+  let pt = 0, ct = 0, gen = 0, tpsSum = 0, tpsCnt = 0;
+  for (const b of loaded) {
+    pt += b.telemetry?.prompt_tokens || 0; ct += b.telemetry?.cached_tokens || 0; gen += b.telemetry?.completion_tokens || 0;
+    if (b.telemetry?.avg_decode_tps > 0) { tpsSum += b.telemetry.avg_decode_tps; tpsCnt++; }
+  }
+  $('#d-cache').textContent = (pt > 0 ? (ct / pt) * 100 : 0).toFixed(1) + '%';
+  $('#d-cache-sub').textContent = `${ct.toLocaleString()} / ${pt.toLocaleString()} prompt tokens cached`;
+  $('#d-tps').textContent = (tpsCnt ? tpsSum / tpsCnt : 0).toFixed(1);
+  $('#d-tps-sub').textContent = `tok/s · ${gen.toLocaleString()} tokens generated`;
+  const aboutEl = $('#d-about-meta');
+  if (aboutEl && st.version) {
+    const builtStr = st.built_at ? new Date(st.built_at * 1000).toLocaleString() : 'dev';
+    aboutEl.textContent = [
+      `Kiln v${st.version}`,
+      st.commit ? `commit ${st.commit}` : null,
+      `built ${builtStr}`,
+      st.os && st.arch ? `${st.os}/${st.arch}` : null,
+      st.llama_server?.version ? `llama.cpp ${st.llama_server.version}` : null
+    ].filter(Boolean).join(' · ');
+  }
+
+  const beWrap = $('#d-backends'); beWrap.replaceChildren();
+  if (!loaded.length) { beWrap.textContent = 'No models loaded.'; }
+  else {
+    for (const b of loaded) {
+      const box = document.createElement('div');
+      box.style.cssText = 'padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);margin-bottom:8px';
+      const head = document.createElement('div'); head.className = 'row between wrap';
+      const title = document.createElement('strong'); title.style.fontFamily = 'var(--mono)'; title.style.fontSize = '12.5px';
+      title.textContent = `${b.model} · :${b.port} · ${((b.rss_bytes || b.profile.est_bytes) / 1e9).toFixed(1)} GB RSS · KV ${b.profile.kv_type} · spec ${b.profile.spec_type}`;
+      const stopBtn = document.createElement('button'); stopBtn.className = 'btn sm danger'; stopBtn.textContent = 'Unload';
+      stopBtn.onclick = async () => { await fetch(originUrl + '/kiln/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: b.model }) }); refreshDashboard(); };
+      head.append(title, stopBtn);
+      const sgrid = document.createElement('div'); sgrid.className = 'slots-grid';
+      for (const s of (b.slots || [])) {
+        const sp = document.createElement('span');
+        sp.className = 'slot-pill' + (s.busy ? ' busy' : s.has_session ? ' pinned' : '');
+        sp.textContent = `Slot ${s.id}: ${s.busy ? 'GENERATING' : s.has_session ? 'pinned' : 'empty'}`;
+        sgrid.appendChild(sp);
+      }
+      box.append(head, sgrid); beWrap.appendChild(box);
+    }
+  }
+
+  const mb = $('#d-models-body'); mb.replaceChildren();
+  for (const m of allModels) {
+    const tr = document.createElement('tr');
+    const td1 = document.createElement('td'); td1.className = 'mono truncate'; td1.title = m.name; td1.textContent = m.name;
+    const td2 = document.createElement('td'); td2.className = 'mono nowrap'; td2.textContent = (m.size / 1e9).toFixed(1) + ' GB';
+    const td3 = document.createElement('td'); td3.className = 'nowrap'; td3.textContent = (m.arch || '—') + (m.is_moe ? ' (MoE)' : '');
+    const td4 = document.createElement('td'); td4.className = 'truncate'; td4.textContent = m.loaded ? 'LOADED' : m.servable ? 'ready' : 'MLX only';
+    if (m.loaded) td4.style.color = 'var(--ok)';
+    const td5 = document.createElement('td'); td5.className = 'nowrap';
+    if (m.servable) {
+      const wrap = document.createElement('div'); wrap.className = 'row';
+      const btn = document.createElement('button'); btn.className = 'btn sm' + (m.loaded ? ' danger' : ''); btn.textContent = m.loaded ? 'Stop' : 'Load';
+      btn.onclick = async () => { btn.disabled = true; await fetch(originUrl + (m.loaded ? '/kiln/stop' : '/kiln/warm'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, prefetch: false, load: true }) }); refreshDashboard(); };
+      const tune = document.createElement('button'); tune.className = 'btn sm'; tune.textContent = 'Tune';
+      tune.onclick = () => openModelTuner(m.name);
+      wrap.append(btn, tune); td5.appendChild(wrap);
+    }
+    tr.append(td1, td2, td3, td4, td5); mb.appendChild(tr);
+  }
+
+  if (cache) {
+    const files = cache.files || [];
+    $('#d-disk').textContent = files.length;
+    $('#d-disk-sub').textContent = `${((cache.total_bytes || 0) / 1e6).toFixed(1)} MB on NVMe SSD`;
+    const cb = $('#d-cache-body'); cb.replaceChildren();
+    for (const f of files) {
+      const tr = document.createElement('tr');
+      const a = document.createElement('td'); a.className = 'mono'; a.textContent = f.model_dir;
+      const b = document.createElement('td'); b.className = 'mono'; b.textContent = f.filename;
+      const c = document.createElement('td'); c.className = 'mono nowrap'; c.textContent = (f.bytes / 1e6).toFixed(1) + ' MB';
+      tr.append(a, b, c); cb.appendChild(tr);
+    }
+  }
+
+  if (reqs) {
+    const list = (reqs.requests || []);
+    const rb = $('#d-reqs-body'); rb.replaceChildren();
+    for (const r of list.slice().reverse()) {
+      const tr = document.createElement('tr');
+      [r.model, r.path, String(r.slot), String(r.prompt_tokens), String(r.cached_tokens), String(r.completion_tokens), r.tps.toFixed(1) + ' t/s', r.wall_ms + 'ms'].forEach((v, i) => {
+        const td = document.createElement('td'); if (i >= 2) td.className = 'mono nowrap'; td.textContent = v; tr.appendChild(td);
+      });
+      rb.appendChild(tr);
+    }
+    const pts = list.slice(-24).map(r => r.tps || 0);
+    const svg = $('#d-spark'); svg.replaceChildren();
+    if (pts.length > 1) {
+      const mx = Math.max(10, ...pts);
+      const d = pts.map((v, i) => `${(i / (pts.length - 1)) * 180},${26 - (v / mx) * 24}`).join(' ');
+      const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      pl.setAttribute('fill', 'none'); pl.setAttribute('stroke', 'var(--fire-2)'); pl.setAttribute('stroke-width', '2'); pl.setAttribute('points', d);
+      svg.appendChild(pl);
+    }
+  }
+
+  const ep = $('#d-endpoints'); ep.replaceChildren();
+  [['OpenAI', `${originUrl}/v1`], ['Ollama', originUrl], ['Anthropic', `${originUrl}/v1/messages`], ['Gem API', 'model: "gem:coding-partner"']].forEach(([lbl, url]) => {
+    const b = document.createElement('button'); b.className = 'btn sm'; b.style.fontFamily = 'var(--mono)'; b.textContent = `${lbl}: ${url}`;
+    b.onclick = () => { navigator.clipboard.writeText(url); b.textContent = 'Copied!'; setTimeout(() => b.textContent = `${lbl}: ${url}`, 1100); };
+    ep.appendChild(b);
+  });
+}
+
+// Per-Model Tuner
+async function openModelTuner(name) {
+  tuningModel = name;
+  $('#tune-title').textContent = `Tune Profile — ${name}`;
+  const cfg = await fetch(originUrl + '/kiln/config').then(x => x.json());
+  const ov = cfg.config?.models?.[name] || {};
+  $('#t-parallel').value = ov.parallel ?? '';
+  $('#t-ctx').value = ov.ctx_per_slot ?? '';
+  $('#t-kv').value = ov.kv_type ?? '';
+  $('#t-spec').value = ov.spec_type ?? '';
+  $('#t-rea').value = ov.reasoning ?? '';
+  $('#t-draft').value = ov.draft_model ?? '';
+  $('#dlg-tune').showModal();
+}
+$('#btn-tune-auto').onclick = () => {
+  $('#t-parallel').value = ''; $('#t-ctx').value = ''; $('#t-kv').value = '';
+  $('#t-spec').value = ''; $('#t-rea').value = ''; $('#t-draft').value = '';
+};
+$('#btn-tune-save').onclick = async () => {
+  const payload = {
+    model: tuningModel,
+    parallel: $('#t-parallel').value ? parseInt($('#t-parallel').value, 10) : null,
+    ctx_per_slot: $('#t-ctx').value ? parseInt($('#t-ctx').value, 10) : null,
+    kv_type: $('#t-kv').value || null,
+    spec_type: $('#t-spec').value || null,
+    reasoning: $('#t-rea').value || null,
+    draft_model: $('#t-draft').value.trim() || null,
+    restart: $('#t-restart').checked,
+  };
+  await fetch(originUrl + '/kiln/config/model', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  $('#dlg-tune').close(); refreshDashboard();
+};
+
+// Hugging Face GGUF Search
+$('#btn-hf-search').onclick = async () => {
+  const q = $('#hf-query').value.trim(); if (!q) return;
+  const tb = $('#d-hf-body'); tb.replaceChildren();
+  const loading = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 4; td.textContent = 'Searching Hugging Face…'; loading.appendChild(td); tb.appendChild(loading);
+  try {
+    const r = await fetch(originUrl + '/kiln/hf/search?q=' + encodeURIComponent(q)).then(x => x.json());
+    tb.replaceChildren();
+    for (const item of (r.results || [])) {
+      const tr = document.createElement('tr');
+      const a = document.createElement('td'); a.className = 'mono'; a.textContent = item.id;
+      const b = document.createElement('td'); b.className = 'mono nowrap'; b.textContent = (item.downloads || 0).toLocaleString();
+      const c = document.createElement('td'); c.className = 'mono nowrap'; c.textContent = String(item.likes || 0);
+      const d = document.createElement('td'); d.className = 'nowrap';
+      const btn = document.createElement('button'); btn.className = 'btn sm'; btn.textContent = 'Copy Pull Cmd';
+      btn.onclick = () => { navigator.clipboard.writeText(item.ollama_pull_cmd); btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = 'Copy Pull Cmd', 1300); };
+      d.appendChild(btn); tr.append(a, b, c, d); tb.appendChild(tr);
+    }
+    if (!(r.results || []).length) { const tr = document.createElement('tr'); const td2 = document.createElement('td'); td2.colSpan = 4; td2.textContent = 'No GGUF models found.'; tr.appendChild(td2); tb.appendChild(tr); }
+  } catch (e) { tb.replaceChildren(); const tr = document.createElement('tr'); const td2 = document.createElement('td'); td2.colSpan = 4; td2.textContent = 'Search error: ' + e.message; tr.appendChild(td2); tb.appendChild(tr); }
+};
+$('#hf-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-hf-search').click(); });
+
+$('#btn-refresh-dash').onclick = refreshDashboard;
+$('#btn-clear-cache').onclick = async () => { await fetch(originUrl + '/kiln/cache', { method: 'DELETE' }); refreshDashboard(); };
+
+// Dependency Auto-Detect Doctor
+async function refreshDoctor() {
+  try {
+    const doc = await fetch(originUrl + '/kiln/doctor').then(x => x.json());
+    const sum = doc.summary || {};
+    $('#d-doc-summary').textContent = `${sum.ok || 0} ok · ${sum.warn || 0} warn · ${sum.fail || 0} fail`;
+    const body = $('#d-doctor-body'); body.replaceChildren();
+    for (const c of (doc.checks || [])) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td'); tdName.style.fontWeight = '600'; tdName.textContent = c.name;
+      const tdSt = document.createElement('td');
+      const pill = document.createElement('span'); pill.className = 'doc-pill ' + (c.status || 'info'); pill.textContent = c.status || 'info';
+      tdSt.appendChild(pill);
+      const tdDet = document.createElement('td'); tdDet.className = 'mono'; tdDet.style.fontSize = '11.5px'; tdDet.textContent = c.detail || '';
+      const tdAct = document.createElement('td'); tdAct.className = 'nowrap';
+      if (c.fix && c.fix.id) {
+        const b = document.createElement('button'); b.className = 'btn sm'; b.textContent = c.fix.label || 'Fix';
+        b.onclick = async () => {
+          b.disabled = true; b.textContent = 'Running…';
+          const res = await fetch(originUrl + '/kiln/doctor/fix', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: c.fix.id })
+          }).then(x => x.json());
+          const msg = $('#d-doc-msg');
+          msg.style.display = 'block'; msg.style.color = res.ok ? 'var(--ok)' : 'var(--err)';
+          msg.textContent = res.message || (res.ok ? 'Fixed.' : 'Failed.');
+          await Promise.all([refreshDoctor(), refreshDashboard()]);
+        };
+        tdAct.appendChild(b);
+      } else {
+        tdAct.textContent = '—'; tdAct.style.color = 'var(--text-muted)';
+      }
+      tr.append(tdName, tdSt, tdDet, tdAct); body.appendChild(tr);
+    }
+  } catch {}
+}
+$('#btn-run-doctor').onclick = refreshDoctor;
+
+// Version & GitHub Releases Update Check
+let lastUpdateInfo = null;
+async function checkUpdates(force = false) {
+  const stEl = $('#d-update-status');
+  const abBanner = $('#ab-update-banner');
+  if (stEl && force) stEl.textContent = 'Checking GitHub Releases…';
+  try {
+    const r = await fetch(originUrl + '/kiln/update-check' + (force ? '?force=1' : '')).then(x => x.json());
+    lastUpdateInfo = r;
+    const badge = $('#hdr-update');
+    if (r.update_available && r.latest) {
+      badge.textContent = `⬆ v${r.latest}`; badge.href = r.release_url; badge.style.display = 'inline-block';
+      if (stEl) {
+        stEl.replaceChildren();
+        const a = document.createElement('a'); a.href = r.release_url; a.target = '_blank'; a.rel = 'noopener';
+        a.style.cssText = 'color:var(--ok);font-weight:600;text-decoration:underline';
+        a.textContent = `Update available: v${r.latest} (current v${r.current})`;
+        stEl.appendChild(a);
+      }
+      if (abBanner) {
+        abBanner.style.display = 'block'; abBanner.replaceChildren();
+        const strong = document.createElement('strong'); strong.textContent = `Update available: Kiln v${r.latest} `;
+        const a = document.createElement('a'); a.href = r.release_url; a.target = '_blank'; a.rel = 'noopener';
+        a.style.cssText = 'color:var(--ok);text-decoration:underline;margin-left:6px';
+        a.textContent = 'Download from GitHub Releases ↗';
+        abBanner.append(strong, a);
+      }
+    } else {
+      badge.style.display = 'none';
+      if (abBanner) abBanner.style.display = 'none';
+      if (stEl) {
+        stEl.textContent = r.status === 'no_releases_yet'
+          ? `v${r.current} · no GitHub release published yet`
+          : r.status === 'offline'
+          ? `v${r.current} · offline (could not reach GitHub)`
+          : `Up to date (v${r.current}${r.latest ? ` · latest v${r.latest}` : ''})`;
+      }
+    }
+    if ($('#view-about').classList.contains('active')) renderAboutRelease();
+  } catch { if (stEl) stEl.textContent = 'Update check unavailable'; }
+}
+$('#btn-check-update').onclick = () => checkUpdates(true);
+$('#btn-ab-check-update').onclick = () => checkUpdates(true);
+
+// About Page
+let lastSystemInfo = null;
+function fillFacts(el, pairs) {
+  el.replaceChildren();
+  for (const [k, v, isMono] of pairs) {
+    if (v === null || v === undefined || v === '') continue;
+    const dk = document.createElement('div'); dk.className = 'fk'; dk.textContent = k;
+    const dv = document.createElement('div'); dv.className = 'fv' + (isMono ? ' mono' : ''); dv.textContent = String(v);
+    el.append(dk, dv);
+  }
+}
+function renderAboutRelease() {
+  const r = lastUpdateInfo;
+  fillFacts($('#ab-release'), [
+    ['Update channel', 'GitHub Releases (auto-built)'],
+    ['Repository', 'github.com/surenjanath/kiln', true],
+    ['Latest release', r?.latest ? 'v' + r.latest : (r?.status || 'checking…'), true],
+    ['Status', r?.update_available ? `Update available (v${r.latest})` : 'Up to date'],
+  ]);
+}
+async function refreshAbout() {
+  try {
+    const sys = await fetch(originUrl + '/kiln/system').then(x => x.json());
+    lastSystemInfo = sys;
+    const b = sys.build || {}, m = sys.machine || {}, rt = sys.runtime || {}, f = sys.files || {};
+    const builtStr = b.built_at ? new Date(b.built_at * 1000).toLocaleString() : 'dev build';
+    const upMin = Math.floor((rt.uptime_secs || 0) / 60);
+    const upStr = upMin >= 60 ? `${Math.floor(upMin / 60)}h ${upMin % 60}m` : `${upMin}m ${(rt.uptime_secs || 0) % 60}s`;
+    $('#ab-subtitle').textContent = `Version ${b.version} · commit ${b.commit || 'dev'} · created by ${b.author}`;
+    fillFacts($('#ab-build'), [
+      ['Version', 'v' + b.version, true],
+      ['Author', b.author],
+      ['Commit', b.commit || 'not recorded', true],
+      ['Built', builtStr],
+      ['Platform', `${b.os}/${b.arch}`, true],
+      ['llama.cpp', b.llama_server_version || 'detected', true],
+    ]);
+    const acc = m.accelerator || {};
+    fillFacts($('#ab-machine'), [
+      ['Computer', m.hostname],
+      ['System', m.os_version],
+      ['Processors', `${m.cpus || '?'} CPU cores`],
+      ['Accelerator', [acc.backend, acc.device, acc.gpu_cores ? `${acc.gpu_cores} GPU cores` : null].filter(Boolean).join(' · ')],
+      ['Memory', `${((m.mem_total_bytes || 0) / (1024 ** 3)).toFixed(0)} GB total · ${((m.mem_budget_bytes || 0) / (1024 ** 3)).toFixed(1)} GB budget`],
+    ]);
+    fillFacts($('#ab-runtime'), [
+      ['Address', originUrl, true],
+      ['Process ID', String(rt.pid || '?'), true],
+      ['Uptime', upStr],
+      ['Models ready', `${rt.models_servable || 0} servable (${rt.models_total || 0} total)`],
+      ['Custom Gems', `${rt.gems_count || 0} configured`],
+      ['Active backends', String(rt.loaded_backends || 0)],
+    ]);
+    renderAboutRelease();
+    fillFacts($('#ab-files'), [
+      ['Executable', f.executable, true],
+      ['llama-server', b.llama_server_path, true],
+      ['Config', f.config + (f.config_exists ? ' (active)' : ' (auto-defaults)'), true],
+      ['Custom Gems', f.agents, true],
+      ['NVMe KV cache', f.slot_cache_dir, true],
+      ['Ollama store', f.ollama_store || 'not found', true],
+      ['HF Hub cache', f.hf_cache || 'not found', true],
+    ]);
+  } catch {}
+}
+$('#btn-ab-copy').onclick = () => {
+  if (!lastSystemInfo) return;
+  navigator.clipboard.writeText(JSON.stringify(lastSystemInfo, null, 2));
+  $('#btn-ab-copy').textContent = 'Copied!';
+  setTimeout(() => $('#btn-ab-copy').textContent = 'Copy System Report', 1400);
+};
+
+// Boot
+renderChatList();
+renderMessages();
+Promise.all([loadModels(), loadAgents()]).then(() => {
+  updateActiveGemBanner(); refreshStatus(); checkUpdates(false); refreshDoctor();
+});
+setInterval(refreshStatus, 2500);

@@ -215,6 +215,153 @@ pub async fn enhance_instructions(
     Json(json!({ "instructions": enhanced, "model": model.name })).into_response()
 }
 
+/// `POST /kiln/agents/generate` — use ANY installed local model to generate a brand-new Gem OR
+/// intelligently update an existing Gem from a plain-English description.
+pub async fn generate_agent(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
+    let description = req
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if description.is_empty() {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "description cannot be empty",
+        );
+    }
+    let model_name = req
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("ornith:35b");
+    let model = match st.resolve(model_name).await {
+        Some(m) => m,
+        None => match st.first_servable_model().await {
+            Some(m) => m,
+            None => {
+                return oai_error(
+                    StatusCode::NOT_FOUND,
+                    "not_found_error",
+                    "no servable model available",
+                )
+            }
+        },
+    };
+    let lease = match st.sup.acquire(&model).await {
+        Ok(l) => l,
+        Err(e) => {
+            return oai_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                format!("{e:#}"),
+            )
+        }
+    };
+
+    let existing = req.get("current_gem").filter(|v| v.is_object());
+    let prompt = if let Some(cur) = existing {
+        format!(
+            "You are an expert AI agent designer. Update the existing custom AI agent (Gem) JSON below according to the user's change request.\n\
+Preserve fields the user did NOT ask to change, and improve/update the fields they requested.\n\
+Return ONLY a single valid JSON object with these exact keys:\n\
+- \"name\": string (short memorable title)\n\
+- \"tagline\": string (1 crisp sentence)\n\
+- \"category\": string (e.g. Engineering, Research, Writing, Analytics, Creative, Education, Custom)\n\
+- \"avatar\": string (single emoji)\n\
+- \"color\": string (hex color like \"#ff6b2b\")\n\
+- \"instructions\": string (detailed, structured second-person system prompt starting with \"You are...\")\n\
+- \"tools\": array containing any relevant subset of [\"calculator\", \"datetime\", \"json_check\"]\n\
+- \"temperature\": number between 0.0 and 1.2\n\
+- \"max_tokens\": integer (use 0 for Auto/unlimited)\n\
+- \"think\": boolean\n\
+- \"starters\": array of 3 concise example user prompts\n\n\
+Existing Gem JSON:\n{}\n\nUser Update Request:\n{description}\n\nOutput ONLY raw JSON with no markdown fences or commentary.",
+            serde_json::to_string_pretty(cur).unwrap_or_default()
+        )
+    } else {
+        format!(
+            "You are an expert AI agent designer. Design a complete, high-impact custom AI agent (Gem) from the user's description.\n\
+Return ONLY a single valid JSON object with these exact keys:\n\
+- \"name\": string (short memorable title)\n\
+- \"tagline\": string (1 crisp sentence describing its specialty)\n\
+- \"category\": string (e.g. Engineering, Research, Writing, Analytics, Creative, Education, Custom)\n\
+- \"avatar\": string (single fitting emoji)\n\
+- \"color\": string (vibrant hex color like \"#ff6b2b\" or \"#38bdf8\")\n\
+- \"instructions\": string (detailed, structured second-person system prompt starting with \"You are...\", covering role, workflow, formatting, and guardrails)\n\
+- \"tools\": array containing any relevant subset of [\"calculator\", \"datetime\", \"json_check\"]\n\
+- \"temperature\": number between 0.0 and 1.2\n\
+- \"max_tokens\": integer (use 0 for Auto/unlimited)\n\
+- \"think\": boolean\n\
+- \"starters\": array of 3 engaging example user prompts\n\n\
+User Description:\n{description}\n\nOutput ONLY raw JSON with no markdown fences or commentary."
+        )
+    };
+
+    let body = json!({
+        "model": model.name,
+        "messages": [
+            {"role": "system", "content": "You output strictly valid JSON objects representing Kiln Gem configurations. Never wrap in prose."},
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.4,
+        "max_tokens": 1400,
+        "stream": false
+    });
+    let resp = match st
+        .client
+        .post(format!("{}/v1/chat/completions", lease.base_url()))
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return oai_error(StatusCode::BAD_GATEWAY, "server_error", format!("{e}")),
+    };
+    let Ok(val) = resp.json::<Value>().await else {
+        return oai_error(
+            StatusCode::BAD_GATEWAY,
+            "server_error",
+            "invalid response from backend",
+        );
+    };
+    let raw = val["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim();
+    let parsed = extract_json_object(raw).unwrap_or_else(|| {
+        json!({
+            "name": "Custom Gem",
+            "tagline": description.chars().take(90).collect::<String>(),
+            "category": "Custom",
+            "avatar": "✨",
+            "color": "#ff6b2b",
+            "instructions": if raw.is_empty() { format!("You are a helpful specialist assistant. {description}") } else { raw.to_string() },
+            "tools": [],
+            "temperature": 0.4,
+            "max_tokens": 0,
+            "think": false,
+            "starters": []
+        })
+    });
+    Json(json!({ "gem": parsed, "model": model.name })).into_response()
+}
+
+fn extract_json_object(raw: &str) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        if v.is_object() {
+            return Some(v);
+        }
+    }
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<Value>(&raw[start..=end])
+        .ok()
+        .filter(|v| v.is_object())
+}
+
 /// `POST /kiln/tools/execute` — run a built-in safe Gem tool (`calculator`, `datetime`, `json_check`).
 pub async fn run_tool(Json(req): Json<Value>) -> Response {
     let Some(name) = req.get("name").and_then(Value::as_str) else {
@@ -376,8 +523,11 @@ pub fn apply_agent_to_openai_req(req: &mut Value, agent: &Agent, resolved_model:
 
     obj.entry("temperature")
         .or_insert_with(|| json!(agent.temperature));
-    obj.entry("max_tokens")
-        .or_insert_with(|| json!(agent.max_tokens));
+    // max_tokens == 0 means Auto (full slot context, no artificial truncation).
+    if agent.max_tokens > 0 {
+        obj.entry("max_tokens")
+            .or_insert_with(|| json!(agent.max_tokens));
+    }
     if agent.think && !obj.contains_key("think") && !obj.contains_key("reasoning_effort") {
         obj.insert("think".into(), json!(true));
     }

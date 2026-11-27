@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Kiln Studio — Local AI Forge &amp; Custom Gems</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="g1" x1="32" y1="6" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFD166"/><stop offset="45%" stop-color="#FF6B2B"/><stop offset="100%" stop-color="#D62828"/>
+          </linearGradient>
+          <linearGradient id="g2" x1="32" y1="22" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFF3B0"/><stop offset="60%" stop-color="#FF9F1C"/><stop offset="100%" stop-color="#F77F00"/>
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="16" fill="#1c1613"/>
+        <path d="M33.5 7C33.5 7 45 16.5 47.5 27.5C49 34 46.5 39.5 46.5 39.5C48.5 36.5 49.5 33 49 29C53 33.5 54 41.5 51 47.5C47.5 54.5 40.5 58 32 58C22 58 14 50.5 13 40.5C12 31 18.5 23.5 21 19C21 23 23 26 25 27.5C23.5 19.5 27.5 11.5 33.5 7Z" fill="url(#g1)"/>
+        <path d="M32 24C32 24 39 30.5 40 38C41 44.5 37.5 51.5 32 52C26 52.5 22 47 22.5 40.5C23 35.5 26.5 32.5 27.5 30C27.5 32.5 29 34.5 30.5 35.5C29.5 31 30.5 27 32 24Z" fill="url(#g2)"/>
+        <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
+      </svg>
+      <span>Kiln Studio</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.4.0</span>
+      <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" aria-selected="true" data-tab="chat">Chat</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="gems">Gems / Agents</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="swarm">Swarm</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="arena">Arena</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="dash">Dashboard</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="about">About</button>
+    </nav>
+
+    <div class="top-right">
+      <button class="btn sm" id="btn-theme" title="Color Theme &amp; Studio Settings">🎨 Theme</button>
+      <button class="btn sm" id="btn-cmdk" title="Quick Switcher (Cmd+K)">⌘K</button>
+      <span class="pill" id="hdr-status"><span class="dot live" id="hdr-dot"></span><span id="hdr-text">connecting…</span></span>
+      <span class="pill" id="hdr-mem">— GB</span>
+    </div>
+  </header>
+
+  <!-- TAB 1: CHAT -->
+  <section class="view active" id="view-chat">
+    <div class="chat-layout">
+      <aside class="sidebar">
+        <div class="row">
+          <button class="btn fire" style="flex:1" id="btn-new-chat">+ New Chat</button>
+          <button class="btn sm" id="btn-export-chat" title="Export conversation as Markdown">Export</button>
+        </div>
+
+        <div class="side-sec-title">
+          <span>Your Gems</span>
+          <button class="btn sm" id="btn-side-new-gem">+ Gem</button>
+        </div>
+        <div class="gem-rail scroller" id="side-gem-rail"></div>
+
+        <div class="side-sec-title" style="margin-top:4px">
+          <span>Conversations</span>
+        </div>
+        <input class="input" id="chat-search" placeholder="Filter chats…" style="padding:5px 8px;font-size:12px">
+        <div class="chat-list scroller" id="chat-list"></div>
+      </aside>
+
+      <main class="chat-main">
+        <div class="model-bar">
+          <div class="active-gem-banner" id="active-gem-banner">
+            <span id="ag-avatar">🔥</span>
+            <strong id="ag-name">Gem</strong>
+            <button class="btn sm" id="btn-ag-edit">Edit</button>
+            <button class="btn sm" id="btn-ag-clear" title="Switch back to raw model chat">×</button>
+          </div>
+          <select class="input" id="model-select" aria-label="Model"></select>
+          <button class="btn sm" id="btn-warm">Warm / Load</button>
+          <button class="btn sm danger" id="btn-unload">Unload</button>
+          <span class="model-meta" id="model-meta"></span>
+        </div>
+
+        <div class="messages scroller" id="messages"></div>
+
+        <div class="composer">
+          <div class="composer-inner">
+            <div class="attach-bar" id="attach-bar"></div>
+            <div class="composer-box">
+              <input type="file" id="chat-file-input" multiple hidden>
+              <button class="btn sm" id="btn-attach" title="Attach code, text, CSV, JSON, or image">+</button>
+              <button class="btn sm" id="btn-voice" title="Voice input (Web Speech)">🎙</button>
+              <textarea id="prompt-input" rows="1" placeholder="Message Kiln or your active Gem… (Enter to send, Shift+Enter for newline)"></textarea>
+              <button class="btn fire" id="btn-send">Send</button>
+              <button class="btn danger" id="btn-stop-gen" style="display:none">Stop</button>
+            </div>
+            <div class="composer-opts">
+              <div class="row wrap">
+                <label class="toggle"><input type="checkbox" id="opt-think"> Reasoning</label>
+                <div class="row" style="gap:4px">
+                  <button type="button" class="preset-pill" data-temp="0.1">Precise</button>
+                  <button type="button" class="preset-pill active" data-temp="0.4">Balanced</button>
+                  <button type="button" class="preset-pill" data-temp="0.85">Creative</button>
+                </div>
+                <label class="toggle">Temp <input class="input" id="opt-temp" type="number" step="0.1" min="0" max="2" value="0.4" style="width:54px;padding:2px 6px;font-size:12px"></label>
+                <label class="toggle" title="Leave blank or 0 for Auto (full slot context — never cuts off at 2048)">Max <input class="input" id="opt-max" type="number" step="512" min="0" max="65536" value="" placeholder="Auto" style="width:72px;padding:2px 6px;font-size:12px"></label>
+              </div>
+              <span id="live-speed" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <!-- TAB 2: GEMS / CUSTOM AGENTS -->
+  <section class="view" id="view-gems">
+    <div class="gems-layout">
+      <aside class="gems-list-col">
+        <button class="btn fire" id="btn-create-gem">+ Create New Gem</button>
+        <div class="side-sec-title"><span>Custom &amp; Starter Gems</span><span id="gems-count">0</span></div>
+        <div class="gems-cards scroller" id="gems-cards"></div>
+      </aside>
+
+      <div class="gems-editor-col scroller">
+        <div class="row between wrap">
+          <div>
+            <h2 style="margin:0;font-size:18px" id="gem-editor-heading">Customize Gem</h2>
+            <div style="font-size:12px;color:var(--text-muted);font-family:var(--mono)" id="gem-api-id">API model: gem:custom</div>
+          </div>
+          <div class="row wrap">
+            <button class="btn sm" id="btn-gem-copy-id">Copy API Model</button>
+            <button class="btn sm" id="btn-gem-warm" title="Pre-warm instructions &amp; knowledge into NVMe KV cache">Warm NVMe Cache</button>
+            <button class="btn fire" id="btn-gem-save">Save Gem</button>
+            <button class="btn sm" id="btn-gem-chat">Open in Chat →</button>
+            <button class="btn sm danger" id="btn-gem-delete">Delete</button>
+          </div>
+        </div>
+
+        <!-- AI Gem Builder / Updater using ANY installed model -->
+        <div class="ai-gem-box">
+          <div class="row between wrap" style="margin-bottom:8px">
+            <strong style="font-size:13px;color:var(--fire-1)" id="ai-gem-title">✨ Describe a Gem &amp; Let Any Model Build or Update It</strong>
+            <label class="row" style="font-size:12px;color:var(--text-dim)">
+              Generator Model
+              <select class="input" id="g-gen-model" style="font-family:var(--mono);padding:4px 28px 4px 8px;font-size:12px"></select>
+            </label>
+          </div>
+          <div class="row wrap" style="gap:8px">
+            <input class="input" id="g-gen-prompt" style="flex:1;min-width:240px" placeholder="Describe the Gem you want to create or how to update this Gem (e.g. 'Make a Senior Python Security Auditor with calculator & JSON tools')…">
+            <button class="btn magic" id="btn-gem-generate">✨ Generate Gem</button>
+          </div>
+          <div id="g-gen-status" style="font-size:11.5px;color:var(--text-muted);margin-top:6px;display:none"></div>
+        </div>
+
+        <div class="grid-2" style="grid-template-columns:1fr 1fr">
+          <div class="field">
+            <label>Gem Name</label>
+            <input class="input" id="g-name" placeholder="e.g. Rust Systems Architect">
+          </div>
+          <div class="field">
+            <label>Pinned Chat Model</label>
+            <select class="input" id="g-model" style="font-family:var(--mono)"></select>
+          </div>
+        </div>
+
+        <div class="grid-2" style="grid-template-columns:1fr 1fr">
+          <div class="field">
+            <label>Tagline / Description</label>
+            <input class="input" id="g-tagline" placeholder="What this custom agent specializes in">
+          </div>
+          <div class="field">
+            <label>Category</label>
+            <input class="input" id="g-category" placeholder="Engineering, Research, Writing, Personal…">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Avatar &amp; Accent Color</label>
+          <div class="row wrap">
+            <div class="emoji-row" id="g-emoji-row"></div>
+            <input type="color" id="g-color" value="#ff6b2b" style="width:36px;height:32px;border:1px solid var(--border);border-radius:6px;background:none;cursor:pointer">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>
+            <span>System Instructions (Persona, Rules, Output Style)</span>
+            <button class="btn sm magic" id="btn-gem-enhance">✨ Enhance Instructions</button>
+          </label>
+          <textarea class="input scroller" id="g-instructions" rows="7" placeholder="Describe how this Gem should behave, its expertise, tone, and formatting rules…"></textarea>
+        </div>
+
+        <div class="field">
+          <label><span>Knowledge Files (Grounded into System Context &amp; NVMe Prefix Cache)</span><span id="g-kstats" style="font-family:var(--mono);font-size:11px">0 files</span></label>
+          <input type="file" id="g-kfile-input" multiple accept=".txt,.md,.json,.csv,.rs,.py,.js,.ts,.html,.css,.toml,.yaml,.yml,.sql,.sh,.log" hidden>
+          <div class="dropzone" id="g-dropzone">Drop reference files here or click to attach (up to 10 text/code/markdown/CSV/JSON files)</div>
+          <div class="kdoc-list" id="g-kdoc-list"></div>
+        </div>
+
+        <div class="grid-2" style="grid-template-columns:1fr 1fr">
+          <div class="field">
+            <label>Built-in Local Agent Tools</label>
+            <div class="row wrap" style="padding-top:4px">
+              <label class="toggle"><input type="checkbox" class="g-tool" value="calculator"> Calculator</label>
+              <label class="toggle"><input type="checkbox" class="g-tool" value="datetime"> Live Date/Time</label>
+              <label class="toggle"><input type="checkbox" class="g-tool" value="json_check"> JSON Validator</label>
+            </div>
+          </div>
+          <div class="field">
+            <label>Defaults (Temp · Max Tokens 0=Auto · Reasoning)</label>
+            <div class="row">
+              <input class="input" id="g-temp" type="number" step="0.1" min="0" max="2" value="0.3" style="width:68px">
+              <input class="input" id="g-max" type="number" step="512" min="0" max="65536" value="0" placeholder="Auto" style="width:84px">
+              <label class="toggle"><input type="checkbox" id="g-think"> Think</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Conversation Starter Chips (one per line)</label>
+          <textarea class="input" id="g-starters" rows="3" placeholder="Explain this codebase&#10;Review my pull request&#10;Draft a quick plan"></textarea>
+        </div>
+      </div>
+
+      <aside class="gems-preview-col">
+        <div class="preview-head">
+          <span>Live Gem Sandbox</span>
+          <button class="btn sm" id="btn-prev-reset">Reset</button>
+        </div>
+        <div class="preview-msgs scroller" id="preview-msgs">
+          <div style="color:var(--text-muted);font-size:12.5px;margin:auto;text-align:center;padding:16px">
+            Test your Gem's instructions, tone, knowledge docs, and tools live right here before saving.
+          </div>
+        </div>
+        <div class="preview-foot">
+          <input class="input" id="prev-input" placeholder="Test this Gem live…" style="flex:1">
+          <button class="btn fire sm" id="btn-prev-send">Test</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- TAB 3: UNIFIED ORCHESTRATOR SWARM STUDIO + LIVE DIAGRAM -->
+  <section class="view" id="view-swarm">
+    <div class="page scroller">
+      <div class="page-inner">
+        <div class="paper">
+          <div class="paper-head">
+            <div>
+              <h1>Orchestrator Swarm Studio</h1>
+              <div class="sub">1 Orchestrator decomposes your task → prefills shared KV cache once → spawns up to 4 parallel workers → synthesizes one deliverable</div>
+            </div>
+            <div class="row wrap">
+              <span id="swarm-stats" style="font-family:var(--mono);font-size:12px;color:var(--fire-1)"></span>
+            </div>
+          </div>
+          <div class="livebar" id="swarm-livebar">
+            <span><span class="dot live"></span> IDLE — Ready for a task</span>
+          </div>
+          <div class="fig" id="swarm-diagram"></div>
+          <div class="fig-cap"><b>Live Swarm Flow.</b> Every box reflects actual execution: Orchestrator planning (fire), Shared KV Cache prefill/restore (emerald), Parallel GPU Workers 1–N (fire), and Final Synthesis (cyan).</div>
+        </div>
+
+        <div class="card">
+          <h2><span>Give the Swarm a Real Task</span><span id="swarm-model-hint" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono)"></span></h2>
+          <div class="row wrap" style="margin-bottom:10px;gap:10px">
+            <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:190px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:190px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Max Workers
+              <select class="input" id="swarm-max-workers" style="width:74px;font-family:var(--mono)">
+                <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
+              </select>
+            </label>
+            <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Final Answer</label>
+          </div>
+          <textarea class="input" id="swarm-task" rows="3" style="width:100%;font-size:13.5px" placeholder="Describe a real task for the Orchestrator to split across parallel workers…"></textarea>
+          <div class="row between wrap" style="margin-top:10px;gap:8px">
+            <div class="row wrap" id="swarm-examples" style="gap:6px"></div>
+            <div class="row">
+              <button class="btn danger" id="btn-stop-swarm" style="display:none">Stop Swarm</button>
+              <button class="btn fire" id="btn-run-swarm">▶ Run Orchestrator Swarm</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="swarm-plan-card" style="display:none">
+          <h2><span>Orchestrator Plan</span><span id="swarm-plan-meta" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span></h2>
+          <div id="swarm-plan-list" class="row wrap" style="gap:8px"></div>
+        </div>
+
+        <div class="grid-2" id="swarm-grid"></div>
+
+        <div class="card" id="swarm-final-card" style="display:none;border-color:var(--fire-2)">
+          <h2>
+            <span>✨ Final Synthesized Deliverable</span>
+            <div class="row">
+              <span id="swarm-final-meta" style="font-family:var(--mono);font-size:11.5px;color:var(--ok)"></span>
+              <button class="btn sm" id="btn-swarm-copy">Copy</button>
+              <button class="btn sm" id="btn-swarm-export">Export .md</button>
+            </div>
+          </h2>
+          <div id="swarm-final-out" class="md" style="max-height:540px;overflow:auto"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: ARENA SIDE-BY-SIDE COMPARE -->
+  <section class="view" id="view-arena">
+    <div class="page scroller">
+      <div class="page-inner">
+        <div class="card">
+          <h2><span>Side-by-Side Model &amp; Gem Arena</span><span style="font-size:12px;color:var(--text-muted)">Streams both simultaneously on Kiln's parallel slots</span></h2>
+          <div class="arena-pickers">
+            <div class="arena-side">
+              <span class="arena-lbl">Side A</span>
+              <select class="input" id="arena-a" style="font-family:var(--mono)"></select>
+              <label class="toggle" style="font-size:12px"><input type="checkbox" id="arena-a-think"> Think</label>
+            </div>
+            <span class="arena-vs">vs</span>
+            <div class="arena-side">
+              <span class="arena-lbl">Side B</span>
+              <select class="input" id="arena-b" style="font-family:var(--mono)"></select>
+              <label class="toggle" style="font-size:12px"><input type="checkbox" id="arena-b-think"> Think</label>
+            </div>
+          </div>
+          <div class="row">
+            <input class="input" id="arena-prompt" style="flex:1" placeholder="Enter one prompt to compare both models/Gems head-to-head…">
+            <button class="btn fire" id="btn-arena-run">Compare Live</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h2><span id="arena-a-title">Side A</span><span id="arena-a-stats" style="font-family:var(--mono);color:var(--fire-1)"></span></h2>
+            <div class="arena-out scroller" id="arena-a-out">Waiting for prompt…</div>
+          </div>
+          <div class="card">
+            <h2><span id="arena-b-title">Side B</span><span id="arena-b-stats" style="font-family:var(--mono);color:var(--fire-1)"></span></h2>
+            <div class="arena-out scroller" id="arena-b-out">Waiting for prompt…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: DASHBOARD -->
+  <section class="view" id="view-dash">
+    <div class="page scroller">
+      <div class="page-inner">
+        <div class="grid-4">
+          <div class="card">
+            <h2>Resident Memory</h2>
+            <div class="stat-val" id="d-mem">0.0 GB</div>
+            <div class="stat-sub" id="d-mem-sub">of — GB budget</div>
+            <div class="bar"><div class="bar-fill" id="d-mem-bar" style="width:0%"></div></div>
+          </div>
+          <div class="card">
+            <h2>KV Cache Hit Rate</h2>
+            <div class="stat-val" id="d-cache" style="color:var(--ok)">0.0%</div>
+            <div class="stat-sub" id="d-cache-sub">0 / 0 prompt tokens cached</div>
+          </div>
+          <div class="card">
+            <h2>Avg Decode Speed</h2>
+            <div class="stat-val" id="d-tps" style="color:var(--fire-1)">0.0</div>
+            <div class="stat-sub" id="d-tps-sub">tok/s · 0 tokens generated</div>
+            <svg id="d-spark" viewBox="0 0 180 28" style="width:100%;height:28px;margin-top:6px"></svg>
+          </div>
+          <div class="card">
+            <h2>NVMe Disk KV Cache</h2>
+            <div class="stat-val" id="d-disk">0</div>
+            <div class="stat-sub" id="d-disk-sub">0 MB persisted on SSD</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>Loaded Backends &amp; Live Slots</span><button class="btn sm" id="btn-refresh-dash">Refresh</button></h2>
+          <div id="d-backends">No models currently loaded.</div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>Dependency Auto-Detect &amp; System Health (Doctor)</span>
+            <div class="row">
+              <span id="d-doc-summary" style="font-family:var(--mono);font-size:11.5px;color:var(--text-muted)"></span>
+              <button class="btn sm" id="btn-run-doctor">Run Auto-Detect</button>
+            </div>
+          </h2>
+          <div id="d-doc-msg" style="display:none;margin-bottom:8px;padding:7px 10px;border-radius:8px;font-size:12.5px;background:rgba(52,211,153,0.1);border:1px solid rgba(52,211,153,0.35);color:var(--ok)"></div>
+          <div style="overflow:auto" class="scroller">
+            <table>
+              <thead><tr><th>Component</th><th>Status</th><th>Auto-Detected Details</th><th>Action</th></tr></thead>
+              <tbody id="d-doctor-body"><tr><td colspan="4" style="color:var(--text-muted)">Scanning system dependencies…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h2><span>Installed Models (Auto-Optimized per Architecture · Click Tune to Customize)</span></h2>
+            <div style="max-height:320px;overflow:auto" class="scroller">
+              <table>
+                <thead><tr><th>Model</th><th>Size</th><th>Arch</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody id="d-models-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <h2><span>NVMe Disk KV Prefix Cache</span><button class="btn sm danger" id="btn-clear-cache">Clear Cache</button></h2>
+            <div style="max-height:320px;overflow:auto" class="scroller">
+              <table>
+                <thead><tr><th>Model</th><th>Prefix File</th><th>Size</th></tr></thead>
+                <tbody id="d-cache-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>Hugging Face GGUF Model Hub</span></h2>
+          <div class="row" style="margin-bottom:10px">
+            <input class="input" id="hf-query" style="flex:1" placeholder="Search Hugging Face GGUF models (e.g. qwen3, gemma4, llama, deepseek)…">
+            <button class="btn fire sm" id="btn-hf-search">Search HF</button>
+          </div>
+          <div style="max-height:240px;overflow:auto" class="scroller">
+            <table>
+              <thead><tr><th>Repository</th><th>Downloads</th><th>Likes</th><th>Pull Command</th></tr></thead>
+              <tbody id="d-hf-body"><tr><td colspan="4" style="color:var(--text-muted)">Enter a keyword above to discover GGUF models on Hugging Face.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Recent Requests</h2>
+          <div style="max-height:240px;overflow:auto" class="scroller">
+            <table>
+              <thead><tr><th>Model</th><th>Endpoint</th><th>Slot</th><th>Prompt</th><th>Cached</th><th>Gen</th><th>Speed</th><th>Wall</th></tr></thead>
+              <tbody id="d-reqs-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Drop-in AI Agent Endpoints (OpenAI · Ollama · Anthropic · Custom Gems)</h2>
+          <div class="row wrap" id="d-endpoints"></div>
+        </div>
+
+        <div class="card">
+          <h2><span>About &amp; Version Awareness</span><button class="btn sm" id="btn-check-update">Check for Updates</button></h2>
+          <div class="row between wrap" style="gap:12px">
+            <div id="d-about-meta" style="font-family:var(--mono);font-size:12.5px;color:var(--text-dim)">Loading build info…</div>
+            <div id="d-update-status" style="font-size:12.5px;color:var(--text-muted)"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 6: ABOUT KILN -->
+  <section class="view" id="view-about">
+    <div class="page scroller">
+      <div class="page-inner">
+        <div class="about-hero">
+          <div class="row" style="gap:16px">
+            <img src="/fire.svg" width="58" height="58" alt="Kiln Fire Icon" style="border-radius:14px;filter:drop-shadow(0 0 14px rgba(255,107,43,0.45))">
+            <div>
+              <h1 style="margin:0;font-size:24px;letter-spacing:-0.02em">Kiln Studio</h1>
+              <div style="color:var(--text-dim);font-size:13.5px;margin-top:2px">Ultra-fast Rust local LLM server, Custom Gems &amp; multi-agent KV cache engine</div>
+              <div id="ab-subtitle" style="color:var(--text-muted);font-size:12.5px;margin-top:4px;font-family:var(--mono)">Loading version…</div>
+            </div>
+          </div>
+          <div class="row wrap">
+            <button class="btn sm" id="btn-ab-check-update">Check for Updates</button>
+            <button class="btn fire sm" id="btn-ab-copy">Copy System Report</button>
+            <a class="btn sm" href="https://github.com/surenjanath/kiln/releases" target="_blank" rel="noopener" style="text-decoration:none">GitHub Releases ↗</a>
+          </div>
+        </div>
+
+        <div id="ab-update-banner" style="display:none;padding:10px 14px;border-radius:10px;border:1px solid rgba(52,211,153,0.4);background:rgba(52,211,153,0.1);font-size:13px"></div>
+
+        <div class="grid-2">
+          <div class="card"><h2>This Build</h2><div class="facts" id="ab-build"></div></div>
+          <div class="card"><h2>This Machine</h2><div class="facts" id="ab-machine"></div></div>
+          <div class="card"><h2>Running Now</h2><div class="facts" id="ab-runtime"></div></div>
+          <div class="card"><h2>Version-Aware Releases</h2><div class="facts" id="ab-release"></div></div>
+        </div>
+
+        <div class="card">
+          <h2>Files &amp; Zero-Copy Stores</h2>
+          <div class="facts" id="ab-files"></div>
+        </div>
+
+        <div style="font-size:12.5px;color:var(--text-muted);padding:0 4px">
+          Updating replaces only the Kiln binary / <code style="font-family:var(--mono)">Kiln.app</code>. Your configuration (<code style="font-family:var(--mono)">~/.config/kiln/kiln.toml</code>), Custom Gems (<code style="font-family:var(--mono)">~/.config/kiln/agents.json</code>), and NVMe KV cache (<code style="font-family:var(--mono)">~/.cache/kiln/</code>) stay intact.
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Sandboxed HTML/SVG Live Preview Dialog -->
+<dialog id="dlg-preview">
+  <div class="row between" style="margin-bottom:10px">
+    <strong>Live Sandboxed Preview</strong>
+    <button class="btn sm" onclick="document.getElementById('dlg-preview').close()">Close</button>
+  </div>
+  <iframe id="preview-iframe" sandbox="allow-scripts" style="width:100%;height:420px;border:1px solid var(--border);border-radius:10px;background:#fff"></iframe>
+</dialog>
+
+<!-- Color Theme & Studio Preferences Dialog -->
+<dialog id="dlg-theme">
+  <div class="row between" style="margin-bottom:14px">
+    <strong>🎨 Appearance &amp; Studio Settings</strong>
+    <button class="btn sm" onclick="document.getElementById('dlg-theme').close()">Close</button>
+  </div>
+  <div class="field" style="margin-bottom:14px">
+    <label>Color Theme</label>
+    <div class="theme-grid" id="theme-grid"></div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+    <div class="field">
+      <label>Chat Text Size</label>
+      <select class="input" id="pref-fontsize">
+        <option value="13px">Compact (13px)</option>
+        <option value="14px" selected>Default (14px)</option>
+        <option value="15.5px">Comfortable (15.5px)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Default Max Swarm Workers</label>
+      <select class="input" id="pref-swarm-max">
+        <option value="1">1 Worker</option>
+        <option value="2">2 Workers</option>
+        <option value="3">3 Workers</option>
+        <option value="4" selected>4 Workers (Max)</option>
+      </select>
+    </div>
+  </div>
+</dialog>
+
+<!-- Per-Model Performance Tuner Dialog -->
+<dialog id="dlg-tune">
+  <div class="row between" style="margin-bottom:12px">
+    <strong id="tune-title">Tune Model</strong>
+    <button class="btn sm" onclick="document.getElementById('dlg-tune').close()">Close</button>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px">
+    <div class="field"><label>Parallel Slots (-np)</label><input class="input" id="t-parallel" type="number" min="1" max="16" placeholder="auto (4)"></div>
+    <div class="field"><label>Context / Slot</label><input class="input" id="t-ctx" type="number" step="4096" min="2048" max="131072" placeholder="auto"></div>
+    <div class="field"><label>KV Cache Quantization</label>
+      <select class="input" id="t-kv">
+        <option value="">auto (f16 dense / q8_0 MoE)</option><option value="f16">f16 (fastest on dense)</option><option value="q8_0">q8_0 (lowest RAM MoE)</option><option value="q4_0">q4_0 (ultra-low RAM)</option>
+      </select>
+    </div>
+    <div class="field"><label>Speculative Decoding</label>
+      <select class="input" id="t-spec">
+        <option value="">auto (none dense / ngram MoE)</option><option value="none">none (fastest on dense)</option><option value="ngram-map-k4v">ngram-map-k4v (fast on MoE)</option><option value="ngram-mod">ngram-mod</option><option value="draft-mtp">draft-mtp</option><option value="draft-simple">draft-simple (with draft model)</option>
+      </select>
+    </div>
+    <div class="field"><label>Default Reasoning</label>
+      <select class="input" id="t-rea">
+        <option value="">auto (off)</option><option value="off">off (fastest for agents)</option><option value="on">on</option><option value="auto">template default</option>
+      </select>
+    </div>
+    <div class="field"><label>Draft Model (optional name or path)</label><input class="input" id="t-draft" placeholder="e.g. qwen2.5:3b"></div>
+  </div>
+  <div class="row between wrap">
+    <label class="toggle" style="font-size:12px"><input type="checkbox" id="t-restart" checked> Unload running backend so new settings apply immediately</label>
+    <div class="row">
+      <button class="btn sm" id="btn-tune-auto" title="Reset overrides back to Kiln's automatic architecture-aware defaults">Reset Auto</button>
+      <button class="btn fire" id="btn-tune-save">Save to kiln.toml</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Cmd+K Quick Switcher -->
+<dialog id="dlg-cmdk">
+  <div class="row" style="margin-bottom:10px">
+    <input class="input" id="cmdk-input" style="flex:1" placeholder="Jump to a Gem, Model, Theme, or Tab… (Esc to close)">
+  </div>
+  <div id="cmdk-list" class="scroller" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:4px"></div>
+</dialog>
+
+<script src="/assets/js/core.js"></script>
+<script src="/assets/js/chat.js"></script>
+<script src="/assets/js/gems.js"></script>
+<script src="/assets/js/swarm.js"></script>
+<script src="/assets/js/arena.js"></script>
+<script src="/assets/js/dashboard.js"></script>
+</body>
+</html>
