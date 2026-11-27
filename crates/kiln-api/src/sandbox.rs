@@ -797,12 +797,29 @@ pub async fn list_sandboxes(State(state): State<Arc<AppState>>) -> Response {
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
+            let run_meta: Option<Value> =
+                std::fs::read_to_string(sandbox_env_dir(&state, &id).join("run.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok());
+            let task_preview = run_meta
+                .as_ref()
+                .and_then(|v| v["task"].as_str())
+                .unwrap_or("")
+                .chars()
+                .take(72)
+                .collect::<String>();
             items.push(json!({
                 "id": id,
                 "files": files.len(),
                 "bytes": total_bytes,
                 "modified": modified,
                 "has_index": files.iter().any(|f| f.path == "index.html"),
+                "has_run": run_meta.is_some(),
+                "task": task_preview,
+                "phase": run_meta.as_ref().and_then(|v| v["phase"].as_str()).unwrap_or(""),
+                "orch_model": run_meta.as_ref().and_then(|v| v["orch_model"].as_str()).unwrap_or(""),
+                "worker_model": run_meta.as_ref().and_then(|v| v["worker_model"].as_str()).unwrap_or(""),
+                "wall_sec": run_meta.as_ref().and_then(|v| v["wall_sec"].as_f64()).unwrap_or(0.0),
                 "preview_url": format!("/kiln/sandbox/{id}/preview/"),
             }));
         }
@@ -981,6 +998,71 @@ pub async fn exec_command(
     {
         Ok(outcome) => Json(outcome).into_response(),
         Err(e) => oai_error(StatusCode::BAD_REQUEST, "sandbox_exec_error", e),
+    }
+}
+
+/// `POST /kiln/sandbox/{id}/run` — persist full Swarm run history (task, plan, workers, terminal, report)
+/// inside `<cache_dir>/sandboxes_env/<id>/run.json` (outside workspace files so `list_files` stays clean).
+pub async fn save_run_history(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    if let Err(e) = validate_sandbox_id(&id) {
+        return oai_error(StatusCode::BAD_REQUEST, "invalid_request_error", e);
+    }
+    let root = sandboxes_base(&state).join(&id);
+    if !root.is_dir() {
+        return oai_error(StatusCode::NOT_FOUND, "not_found", "sandbox not found");
+    }
+    let env_dir = sandbox_env_dir(&state, &id);
+    let _ = std::fs::create_dir_all(&env_dir);
+    let text = match serde_json::to_string_pretty(&payload) {
+        Ok(s) => s,
+        Err(e) => {
+            return oai_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!("serialize run history: {e}"),
+            )
+        }
+    };
+    if text.len() > MAX_FILE_BYTES {
+        return oai_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request_error",
+            "run history exceeds 2 MiB limit",
+        );
+    }
+    if let Err(e) = std::fs::write(env_dir.join("run.json"), text.as_bytes()) {
+        return oai_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "sandbox_error",
+            format!("save run history: {e}"),
+        );
+    }
+    Json(json!({ "ok": true, "id": id, "bytes": text.len() })).into_response()
+}
+
+/// `GET /kiln/sandbox/{id}/run` — retrieve saved Swarm run history for replay/inspection.
+pub async fn get_run_history(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = validate_sandbox_id(&id) {
+        return oai_error(StatusCode::BAD_REQUEST, "invalid_request_error", e);
+    }
+    let p = sandbox_env_dir(&state, &id).join("run.json");
+    match std::fs::read_to_string(&p) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => oai_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "sandbox_error",
+                format!("corrupt run history: {e}"),
+            ),
+        },
+        Err(_) => oai_error(StatusCode::NOT_FOUND, "not_found", "no run history saved"),
     }
 }
 

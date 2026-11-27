@@ -279,6 +279,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/kiln/sandbox/{id}/exec", post(sandbox::exec_command))
         .route("/kiln/sandbox/{id}/verify", post(sandbox::run_verify))
+        .route(
+            "/kiln/sandbox/{id}/run",
+            get(sandbox::get_run_history).post(sandbox::save_run_history),
+        )
         .route("/kiln/sandbox/{id}/tool", post(sandbox::dispatch_tool))
         .route("/kiln/sandbox/{id}/preview", get(sandbox::preview_index))
         .route("/kiln/sandbox/{id}/preview/", get(sandbox::preview_index))

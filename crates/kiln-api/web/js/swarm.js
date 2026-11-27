@@ -133,18 +133,59 @@ let activeSandboxTab = 'preview';
 function updateSwarmHint() {
   const orch = $('#swarm-orch-model')?.value || '';
   const wk = $('#swarm-worker-model')?.value || orch;
+  const maxW = Math.min(4, Math.max(1, parseInt($('#swarm-max-workers')?.value || defaultSwarmMax, 10) || 4));
   const m = allModels.find(x => x.name === wk);
   const el = $('#swarm-model-hint');
+  const banner = $('#swarm-speed-banner');
   if (!el || !m) return;
   if (m.is_moe || m.size < 4.5e9) {
     el.textContent = `⚡ ${m.name} scales fast to 4 parallel sandbox workers`;
     el.style.color = 'var(--ok)';
-  } else if (m.size >= 8e9) {
-    el.textContent = `💡 ${m.name} is dense (${(m.size / 1e9).toFixed(1)} GB): try 2–3 workers or pair a fast MoE Worker model`;
+    if (banner) banner.style.display = 'none';
+  } else if (m.size >= 13e9) {
+    const gb = (m.size / 1e9).toFixed(1);
+    el.textContent = `⚠ Dense ${gb} GB model (~2–4 tok/s × ${maxW} workers)`;
     el.style.color = 'var(--fire-1)';
+    if (banner) {
+      banner.replaceChildren();
+      const msg = document.createElement('span');
+      msg.style.color = 'var(--text-dim)';
+      msg.textContent = `⚡ Speed Tip: ${m.name} is a ${gb} GB dense model (GPU reads all ${gb} GB every token, so ${maxW} parallel workers share bandwidth at ~2–4 tok/s each).`;
+      const acts = document.createElement('div');
+      acts.className = 'row wrap';
+      acts.style.gap = '6px';
+      const fastMoe = allModels.find(x => x.servable && x.is_moe && x.name !== m.name);
+      if (fastMoe) {
+        const b1 = document.createElement('button');
+        b1.type = 'button'; b1.className = 'btn sm fire';
+        b1.textContent = `⚡ Use ${fastMoe.name} Workers (~15× faster)`;
+        b1.onclick = () => {
+          $('#swarm-worker-model').value = fastMoe.name;
+          updateSwarmHint(); renderSwarmDiagram();
+          showToast(`Workers switched to fast MoE: ${fastMoe.name}`, 'ok');
+        };
+        acts.appendChild(b1);
+      }
+      if (maxW > 2) {
+        const b2 = document.createElement('button');
+        b2.type = 'button'; b2.className = 'btn sm';
+        b2.textContent = 'Set 2 Workers + Fast (4)';
+        b2.onclick = () => {
+          $('#swarm-max-workers').value = '2';
+          if ($('#swarm-depth')) $('#swarm-depth').value = '4';
+          defaultSwarmMax = 2; localStorage.setItem('kiln_swarm_max', '2');
+          updateSwarmHint(); renderSwarmDiagram();
+          showToast('Swarm tuned to 2 workers · Fast depth', 'ok');
+        };
+        acts.appendChild(b2);
+      }
+      banner.append(msg, acts);
+      banner.style.display = 'flex';
+    }
   } else {
     el.textContent = `${m.name} · auto-optimized KV + shared prefix cache`;
     el.style.color = 'var(--text-muted)';
+    if (banner) banner.style.display = 'none';
   }
 }
 
@@ -154,6 +195,7 @@ $('#swarm-max-workers').onchange = (e) => {
   defaultSwarmMax = Math.min(4, Math.max(1, parseInt(e.target.value, 10) || 4));
   localStorage.setItem('kiln_swarm_max', String(defaultSwarmMax));
   swarmState.maxWorkers = defaultSwarmMax;
+  updateSwarmHint();
   renderSwarmDiagram();
 };
 $('#swarm-sandbox-mode').onchange = (e) => {
@@ -381,7 +423,42 @@ $('#sb-cmd-input').onkeydown = (e) => {
   }
 };
 
-// Recent Sandboxes history picker (reopen any previously built website/workspace!)
+// Persist full Swarm run history to ~/.cache/kiln/sandboxes_env/<id>/run.json
+async function saveSwarmRunSnapshot() {
+  if (!swarmState.sandboxId) return;
+  try {
+    await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(swarmState.sandboxId)}/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: swarmState.sandboxId,
+        task: ($('#swarm-task')?.value || '').trim(),
+        orch_model: swarmState.orchModel,
+        worker_model: swarmState.workerModel,
+        max_workers: swarmState.maxWorkers,
+        phase: swarmState.phase,
+        wall_sec: swarmState.wallSec,
+        total_tok: swarmState.totalTok,
+        agg_tps: swarmState.aggTps,
+        avg_cache_pct: swarmState.avgCachePct,
+        cmds_run: swarmState.cmdsRun,
+        phase_ms: swarmState.phaseMs,
+        plan: swarmState.plan || null,
+        workers: (swarmState.workers || []).map(w => ({
+          id: w.id, role: w.role, ownedFiles: w.ownedFiles, subtask: w.subtask,
+          status: w.status, tps: w.tps, cachePct: w.cachePct, evalN: w.evalN,
+          filesWritten: w.filesWritten, cmdsRun: w.cmdsRun, elapsedMs: w.elapsedMs, output: w.output,
+        })),
+        terminal_log: (swarmState.terminalLog || []).slice(-120),
+        verify_report: swarmState.verifyReport,
+        final_md: swarmState.finalMd || '',
+        saved_at: Math.floor(Date.now() / 1000),
+      }),
+    });
+  } catch {}
+}
+
+// Recent Sandboxes & Run History picker (reopen & replay any previous Swarm run!)
 async function refreshSandboxHistory() {
   const sel = $('#sb-history-select');
   if (!sel) return;
@@ -394,12 +471,15 @@ async function refreshSandboxHistory() {
     sel.replaceChildren();
     const def = document.createElement('option');
     def.value = '';
-    def.textContent = list.length ? `📂 Recent Sandboxes (${list.length})` : '📂 No saved sandboxes yet';
+    def.textContent = list.length ? `📂 Run History (${list.length})` : '📂 No saved runs yet';
     sel.appendChild(def);
     for (const s of list) {
       const opt = document.createElement('option');
       opt.value = s.id;
-      opt.textContent = `${s.has_index ? '🌐 ' : '📁 '}${s.id} (${s.files} files)`;
+      const icon = s.has_index ? '🌐 ' : (s.has_run ? '📜 ' : '📁 ');
+      const taskPart = s.task ? ` · ${s.task.slice(0, 34)}${s.task.length > 34 ? '…' : ''}` : ` (${s.files} files)`;
+      const tmPart = s.wall_sec > 0 ? ` [${s.wall_sec.toFixed(0)}s]` : '';
+      opt.textContent = `${icon}${s.id}${taskPart}${tmPart}`;
       sel.appendChild(opt);
     }
     if (cur && list.some(s => s.id === cur)) sel.value = cur;
@@ -415,11 +495,51 @@ $('#sb-history-select').onchange = async (e) => {
   swarmState.selectedFile = null;
   $('#swarm-sandbox-card').style.display = 'block';
   $('#sb-meta-id').textContent = id;
-  $('#sb-meta-path').textContent = `Reopened sandbox ${id}`;
+  $('#sb-meta-path').textContent = `Loaded sandbox ${id}`;
+  $('#sb-terminal-log').replaceChildren();
+
+  // Restore full saved Swarm Run History if run.json exists
+  try {
+    const rr = await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(id)}/run`);
+    if (rr.ok) {
+      const run = await rr.json();
+      if (run.task) $('#swarm-task').value = run.task;
+      swarmState.orchModel = run.orch_model || swarmState.orchModel;
+      swarmState.workerModel = run.worker_model || swarmState.workerModel;
+      swarmState.phase = run.phase || 'done';
+      swarmState.wallSec = run.wall_sec || 0;
+      swarmState.totalTok = run.total_tok || 0;
+      swarmState.aggTps = run.agg_tps || 0;
+      swarmState.avgCachePct = run.avg_cache_pct || 0;
+      swarmState.cmdsRun = run.cmds_run || 0;
+      swarmState.phaseMs = run.phase_ms || {};
+      swarmState.workers = run.workers || [];
+      swarmState.terminalLog = [];
+      swarmState.finalMd = run.final_md || '';
+      if ($('#swarm-timer-val')) $('#swarm-timer-val').textContent = formatSwarmClock(swarmState.wallSec);
+      renderVerifyReport(run.verify_report || null);
+      if (swarmState.workers.length) {
+        renderSwarmWorkerCards();
+        for (const w of swarmState.workers) {
+          const outEl = $('#sw-out-' + w.id), metaEl = $('#sw-meta-' + w.id), wtEl = $('#sw-wt-' + w.id);
+          if (outEl) renderMarkdownSafe(outEl, w.output || '');
+          if (wtEl) wtEl.textContent = formatShortDur(w.elapsedMs || 0);
+          if (metaEl) metaEl.textContent = `${w.evalN || 0} tok · ${(w.tps || 0).toFixed(1)} t/s`;
+        }
+      }
+      for (const ev of run.terminal_log || []) appendTerminalEvent(ev);
+      if (swarmState.finalMd) {
+        $('#swarm-final-card').style.display = 'block';
+        renderMarkdownSafe($('#swarm-final-out'), swarmState.finalMd);
+        $('#swarm-final-meta').textContent = `${run.orch_model || ''} · ${formatSwarmClock(swarmState.wallSec)}`;
+      }
+    }
+  } catch {}
+
   await refreshSandboxFiles(true);
-  switchSandboxTab(swarmState.sandboxHasIndex ? 'preview' : 'files');
+  switchSandboxTab(swarmState.sandboxHasIndex ? 'preview' : (swarmState.terminalLog.length ? 'terminal' : 'files'));
   renderSwarmDiagram();
-  showToast(`Loaded sandbox ${id}`, 'ok');
+  showToast(`Restored Swarm run ${id}`, 'ok');
 };
 refreshSandboxHistory();
 
@@ -786,6 +906,8 @@ $('#btn-run-swarm').onclick = async () => {
     });
     swarmState.totalTok += planRes.hud.eval_n;
     const plan = parseOrchestratorPlan(planRes.content, task, maxW, sandboxOn);
+    swarmState.plan = plan;
+    saveSwarmRunSnapshot();
 
     $('#swarm-plan-card').style.display = 'block';
     $('#swarm-plan-meta').textContent = `${plan.workers.length} workers planned in ${formatShortDur(performance.now() - tStart)} (${planRes.hud.tps.toFixed(1)} tok/s)`;
@@ -863,7 +985,10 @@ $('#btn-run-swarm').onclick = async () => {
       ];
 
       let combinedLog = '';
-      const maxTurns = sandboxOn ? 8 : 1;
+      const depthVal = Math.min(8, Math.max(2, parseInt($('#swarm-depth')?.value || '6', 10) || 6));
+      const maxTurns = sandboxOn ? depthVal : 1;
+      const wkModelObj = allModels.find(x => x.name === workerModel);
+      const perTurnCap = (wkModelObj && !wkModelObj.is_moe && wkModelObj.size >= 13e9) ? 2400 : 6144;
 
       try {
         for (let turn = 0; turn < maxTurns; turn++) {
@@ -871,7 +996,7 @@ $('#btn-run-swarm').onclick = async () => {
             model: workerModel,
             tools: sandboxOn ? SANDBOX_TOOL_DEFS : undefined,
             temperature: sandboxOn ? 0.25 : 0.35,
-            max_tokens: sandboxOn ? 6144 : 1200,
+            max_tokens: sandboxOn ? perTurnCap : 1200,
             think: false,
             signal: swarmAbort.signal,
             messages: msgs,
@@ -913,7 +1038,12 @@ $('#btn-run-swarm').onclick = async () => {
             for (const tc of res.toolCalls) {
               metaEl.textContent = `⚡ ${tc.name}…`;
               const toolOut = await executeSandboxTool(swarmState.sandboxId, tc.name, tc.arguments, actor, w);
-              combinedLog += `\n\n> \`${tc.name}\` → ${toolOut.ok === false ? 'FAILED' : 'OK'}${toolOut.path ? ` (${toolOut.path})` : ''}`;
+              let snippet = '';
+              if (tc.name === 'run_command') {
+                const rawOut = [toolOut.stdout, toolOut.stderr, toolOut.error].filter(Boolean).join('\n').trim();
+                if (rawOut) snippet = `\n\`\`\`\n${rawOut.slice(0, 320)}\n\`\`\``;
+              }
+              combinedLog += `\n\n> \`${tc.name}\` → ${toolOut.ok === false ? 'FAILED' : 'OK'}${toolOut.path ? ` (${toolOut.path})` : ''}${snippet}`;
               outEl.textContent = combinedLog;
               msgs.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(toolOut) });
             }
@@ -1061,10 +1191,12 @@ $('#btn-run-swarm').onclick = async () => {
     beginSwarmPhase('done');
     swarmState.wallSec = (performance.now() - tStart) / 1000;
     $('#swarm-stats').textContent = `Done in ${formatSwarmClock(swarmState.wallSec)} · ${swarmState.totalTok} tok · ${swarmState.aggTps.toFixed(1)} tok/s · ${(swarmState.sandboxFiles || []).length} files`;
+    await saveSwarmRunSnapshot();
   } catch (e) {
     swarmState.phase = 'error';
     swarmState.wallSec = (performance.now() - tStart) / 1000;
     $('#swarm-stats').textContent = e.name === 'AbortError' ? `Stopped at ${formatSwarmClock(swarmState.wallSec)}` : ('Error: ' + e.message);
+    await saveSwarmRunSnapshot();
     renderSwarmDiagram();
   } finally {
     stopSwarmTimer();
