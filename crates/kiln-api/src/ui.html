@@ -317,6 +317,76 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
 }
 .cmd-item:hover { background: var(--bg-hover); }
 
+/* LIVE ANIMATED ARCHITECTURE DIAGRAM (Harnessmith-inspired schematic + moving packets) */
+.paper {
+  background: linear-gradient(180deg, rgba(28,23,20,0.96), rgba(18,14,12,0.98));
+  border: 1px solid var(--border-hi); border-radius: 14px; padding: 20px 24px 24px;
+  box-shadow: 0 10px 36px rgba(0,0,0,0.35);
+}
+.paper-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 14px; }
+.paper-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+.paper-head .sub { font-size: 12.5px; color: var(--text-dim); margin-top: 2px; }
+.livebar {
+  display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;
+  font: 12px var(--mono); color: var(--text-dim);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 14px; margin-bottom: 14px;
+}
+.livebar b { color: var(--text); font-weight: 600; }
+.fig { overflow-x: auto; margin: 6px 0; background: #0d0a08; border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
+.fig svg { display: block; width: 100%; min-width: 820px; height: auto; }
+.fig-cap { text-align: center; font-size: 12.5px; color: var(--text-dim); margin: 8px 0 16px; }
+.fig-cap b { color: var(--fire-1); font-weight: 600; }
+.fig svg .grp { fill: rgba(255,107,43,0.02); stroke: #55473d; stroke-width: 1.25; stroke-dasharray: 7 5; }
+.fig svg .bx { cursor: pointer; }
+.fig svg .bx rect, .fig svg .bx path.cyl { fill: #171310; stroke: #7d6b5e; stroke-width: 1.5; transition: stroke .2s, filter .2s; }
+.fig svg .bx:hover rect, .fig svg .bx:hover path.cyl { stroke: var(--fire-1); }
+.fig svg .bx.dash rect { stroke-dasharray: 5 4; fill: rgba(23,19,16,0.45); stroke: #4d4037; }
+.fig svg .bx.pinned rect { stroke: var(--ok); stroke-width: 1.9; fill: rgba(52,211,153,0.07); }
+.fig svg .bx.now rect, .fig svg .bx.live rect { stroke: var(--fire-2); stroke-width: 2.5; fill: rgba(255,107,43,0.12); animation: k-glow 1.15s ease-in-out infinite; }
+.fig svg .bx.now .t1, .fig svg .bx.live .t1 { fill: var(--fire-1); }
+.fig svg .bx.flash-cache path.cyl, .fig svg .bx.flash-cache rect { stroke: var(--ok); stroke-width: 2.5; filter: drop-shadow(0 0 6px rgba(52,211,153,0.5)); }
+.fig svg .bx.flash-tool rect { stroke: var(--info); stroke-width: 2.5; filter: drop-shadow(0 0 6px rgba(56,189,248,0.5)); }
+.fig svg .bx.off rect { stroke: #352c26; }
+.fig svg .bx.off text { fill: #635950; }
+.fig svg .t1 { font: 600 10.5px var(--mono); fill: #f5f0eb; letter-spacing: .04em; }
+.fig svg .t2 { font: 9.2px var(--mono); fill: #a89d92; letter-spacing: .02em; }
+.fig svg .t3 { font: 700 9.5px var(--mono); fill: #8c7e73; letter-spacing: .08em; }
+.fig svg .tok { fill: var(--ok); } .fig svg .tacc { fill: var(--fire-1); } .fig svg .tinfo { fill: var(--info); }
+.fig svg .main { fill: none; stroke: #8f7b6d; stroke-width: 2.3; stroke-linejoin: round; }
+.fig svg .main.hot { stroke: var(--fire-2); stroke-dasharray: 7 5; animation: k-flow 0.85s linear infinite; }
+.fig svg .data { fill: none; stroke: #766558; stroke-width: 1.4; marker-end: url(#k-ah); }
+.fig svg .evt { fill: none; stroke: #6a5b50; stroke-width: 1.3; stroke-dasharray: 4 3; marker-end: url(#k-ah); }
+.fig svg .evt.hot { stroke: var(--ok); animation: k-flow 1.1s linear infinite; }
+.fig svg .ahp { fill: #9b8879; }
+.fig svg .num circle { fill: #1c1714; stroke: var(--fire-2); stroke-width: 1.4; }
+.fig svg .num text { font: 700 10.5px var(--mono); fill: var(--fire-1); text-anchor: middle; }
+.fig svg .pkt { fill: var(--fire-2); filter: drop-shadow(0 0 5px #ff6b2b); }
+.fig svg .pkt.cache { fill: var(--ok); filter: drop-shadow(0 0 5px #34d399); }
+.fig svg .pkt.tool { fill: var(--info); filter: drop-shadow(0 0 5px #38bdf8); }
+.fig svg .pkt.gpu { fill: var(--fire-1); filter: drop-shadow(0 0 5px #ffd166); }
+@keyframes k-glow { 50% { stroke-opacity: .38; } }
+@keyframes k-flow { to { stroke-dashoffset: -12; } }
+@media (prefers-reduced-motion: reduce) {
+  .fig svg .bx.now rect, .fig svg .bx.live rect, .fig svg .main.hot, .fig svg .evt.hot { animation: none; }
+  .fig svg .pkt { display: none !important; }
+}
+
+/* DOCTOR CHECKS & ABOUT PAGE (PortalControl-inspired) */
+.doc-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px; font-family: var(--mono); font-size: 11px; font-weight: 600; text-transform: uppercase; }
+.doc-pill.ok { background: rgba(52,211,153,0.14); color: var(--ok); border: 1px solid rgba(52,211,153,0.35); }
+.doc-pill.warn { background: rgba(255,209,102,0.14); color: var(--fire-1); border: 1px solid rgba(255,209,102,0.38); }
+.doc-pill.fail { background: rgba(248,113,113,0.14); color: var(--err); border: 1px solid rgba(248,113,113,0.4); }
+.doc-pill.info { background: rgba(56,189,248,0.14); color: var(--info); border: 1px solid rgba(56,189,248,0.35); }
+.about-hero {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;
+  background: linear-gradient(135deg, rgba(255,107,43,0.14), rgba(28,23,20,0.95));
+  border: 1px solid rgba(255,107,43,0.32); border-radius: 14px; padding: 20px 24px;
+}
+.facts { display: grid; grid-template-columns: 155px 1fr; gap: 7px 14px; font-size: 13px; }
+.facts .fk { color: var(--text-muted); font-weight: 500; }
+.facts .fv { color: var(--text); word-break: break-word; }
+.facts .fv.mono { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
+
 @media (max-width: 1020px) {
   .gems-layout { grid-template-columns: 1fr; overflow-y: auto; }
   .gems-preview-col { min-height: 360px; border-left: 0; border-top: 1px solid var(--border); }
@@ -354,16 +424,18 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver">v0.1.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln & Version Info">v0.2.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
     <nav class="tabs" role="tablist">
       <button class="tab" role="tab" aria-selected="true" data-tab="chat">Chat</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="gems">Gems / Agents</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="arena">Arena Compare</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="swarm">Swarm Lab</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="arena">Arena</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="swarm">Swarm</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="arch">Architecture</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="dash">Dashboard</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="about">About</button>
     </nav>
 
     <div class="top-right">
@@ -632,6 +704,23 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
           <div id="d-backends">No models currently loaded.</div>
         </div>
 
+        <div class="card">
+          <h2>
+            <span>Dependency Auto-Detect &amp; System Health (Doctor)</span>
+            <div class="row">
+              <span id="d-doc-summary" style="font-family:var(--mono);font-size:11.5px;color:var(--text-muted)"></span>
+              <button class="btn sm" id="btn-run-doctor">Run Auto-Detect</button>
+            </div>
+          </h2>
+          <div id="d-doc-msg" style="display:none;margin-bottom:8px;padding:7px 10px;border-radius:8px;font-size:12.5px;background:rgba(52,211,153,0.1);border:1px solid rgba(52,211,153,0.35);color:var(--ok)"></div>
+          <div style="overflow:auto" class="scroller">
+            <table>
+              <thead><tr><th>Component</th><th>Status</th><th>Auto-Detected Details</th><th>Action</th></tr></thead>
+              <tbody id="d-doctor-body"><tr><td colspan="4" style="color:var(--text-muted)">Scanning system dependencies…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <h2><span>Installed Models (Click Tune to customize KV / Slots / Draft)</span></h2>
@@ -688,6 +777,87 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
             <div id="d-about-meta" style="font-family:var(--mono);font-size:12.5px;color:var(--text-dim)">Loading build info…</div>
             <div id="d-update-status" style="font-size:12.5px;color:var(--text-muted)"></div>
           </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 6: LIVE ANIMATED ARCHITECTURE DIAGRAM (Harnessmith-style moving packets) -->
+  <section class="view" id="view-arch">
+    <div class="page scroller">
+      <div class="page-inner">
+        <div class="paper">
+          <div class="paper-head">
+            <div>
+              <h1>Kiln Live Engine Architecture</h1>
+              <div class="sub">Real-time dataflow diagram · Prefix-pinned SlotRouter · Persistent NVMe KV Cache · Parallel Metal Continuous Batching</div>
+            </div>
+            <div class="row wrap">
+              <button class="btn fire sm" id="btn-arch-pulse">⚡ Simulate Live Swarm</button>
+              <button class="btn sm" id="btn-arch-refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div class="livebar" id="arch-livebar">
+            <span><span class="dot live"></span> Connecting to Kiln telemetry…</span>
+          </div>
+
+          <div class="fig" id="arch-fig1"></div>
+          <div class="fig-cap"><b>Figure 1.</b> Live Kiln System Layout — glowing packets move along active request paths (fire), NVMe KV prefix restores/saves (emerald), built-in tool calls (cyan), and Metal GPU decode (gold). Click any component to jump directly to it.</div>
+
+          <div class="fig" id="arch-fig2"></div>
+          <div class="fig-cap"><b>Figure 2.</b> 8-Stage Request &amp; Prefix-Cache Lifecycle — active inference stages illuminate in real time as tokens stream.</div>
+
+          <div class="card" style="margin-top:12px;background:var(--bg)">
+            <h2><span>Where It Reaches Now (Live Slots &amp; Recent Activity)</span></h2>
+            <div style="overflow:auto" class="scroller">
+              <table>
+                <thead><tr><th>Backend / Slot</th><th>State</th><th>Endpoint / Model</th><th>Cache Hit</th><th>Speed</th></tr></thead>
+                <tbody id="arch-where-body"><tr><td colspan="5" style="color:var(--text-muted)">Idle — send a Chat message, run Arena/Swarm, or click Simulate Live Swarm above.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 7: ABOUT KILN (PortalControl-style version, build, machine & files view) -->
+  <section class="view" id="view-about">
+    <div class="page scroller">
+      <div class="page-inner">
+        <div class="about-hero">
+          <div class="row" style="gap:16px">
+            <img src="/fire.svg" width="58" height="58" alt="Kiln Fire Icon" style="border-radius:14px;filter:drop-shadow(0 0 14px rgba(255,107,43,0.45))">
+            <div>
+              <h1 style="margin:0;font-size:24px;letter-spacing:-0.02em">Kiln Studio</h1>
+              <div style="color:var(--text-dim);font-size:13.5px;margin-top:2px">Ultra-fast Rust local LLM server, Custom Gems &amp; multi-agent KV cache engine</div>
+              <div id="ab-subtitle" style="color:var(--text-muted);font-size:12.5px;margin-top:4px;font-family:var(--mono)">Loading version…</div>
+            </div>
+          </div>
+          <div class="row wrap">
+            <button class="btn sm" id="btn-ab-check-update">Check for Updates</button>
+            <button class="btn fire sm" id="btn-ab-copy">Copy System Report</button>
+            <a class="btn sm" href="https://github.com/surenjanath/kiln/releases" target="_blank" rel="noopener" style="text-decoration:none">GitHub Releases ↗</a>
+          </div>
+        </div>
+
+        <div id="ab-update-banner" style="display:none;padding:10px 14px;border-radius:10px;border:1px solid rgba(52,211,153,0.4);background:rgba(52,211,153,0.1);font-size:13px"></div>
+
+        <div class="grid-2">
+          <div class="card"><h2>This Build</h2><div class="facts" id="ab-build"></div></div>
+          <div class="card"><h2>This Machine</h2><div class="facts" id="ab-machine"></div></div>
+          <div class="card"><h2>Running Now</h2><div class="facts" id="ab-runtime"></div></div>
+          <div class="card"><h2>Version-Aware Releases</h2><div class="facts" id="ab-release"></div></div>
+        </div>
+
+        <div class="card">
+          <h2>Files &amp; Zero-Copy Stores</h2>
+          <div class="facts" id="ab-files"></div>
+        </div>
+
+        <div style="font-size:12.5px;color:var(--text-muted);padding:0 4px">
+          Updating replaces only the Kiln binary / <code style="font-family:var(--mono)">Kiln.app</code>. Your configuration (<code style="font-family:var(--mono)">~/.config/kiln/kiln.toml</code>), Custom Gems (<code style="font-family:var(--mono)">~/.config/kiln/agents.json</code>), and NVMe KV cache (<code style="font-family:var(--mono)">~/.cache/kiln/</code>) stay intact.
         </div>
       </div>
     </div>
@@ -771,11 +941,15 @@ function activeGemForChat(chat) { return chat.gemId ? allAgents.find(a => a.id =
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  $('#view-' + name).classList.add('active');
-  if (name === 'dash') refreshDashboard();
+  const el = $('#view-' + name);
+  if (el) el.classList.add('active');
+  if (name === 'dash') { refreshDashboard(); refreshDoctor(); }
   if (name === 'gems') renderGemsGallery();
+  if (name === 'arch') refreshArch();
+  if (name === 'about') refreshAbout();
 }
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+$('#hdr-ver').onclick = () => switchTab('about');
 
 // XSS-Safe Rich Markdown Renderer (zero raw innerHTML on untrusted model output)
 function renderMarkdownSafe(container, text) {
@@ -1622,6 +1796,7 @@ async function refreshStatus() {
     const budget = (st.memory_budget_bytes || 1) / 1e9;
     $('#hdr-mem').textContent = `${rss.toFixed(1)} / ${budget.toFixed(0)} GB`;
     if ($('#view-dash').classList.contains('active')) renderDashboard(st);
+    if ($('#view-arch').classList.contains('active')) refreshArch(st);
   } catch {
     $('#hdr-dot').className = 'dot'; $('#hdr-text').textContent = 'offline';
   }
@@ -1860,7 +2035,9 @@ function renderCmdK(q) {
     ...allModels.filter(m => m.servable).map(m => ({ label: `Model: ${m.name}`, sub: `${(m.size/1e9).toFixed(1)} GB`, run: () => { $('#model-select').value = m.name; updateModelMeta(); switchTab('chat'); } })),
     { label: 'Tab: Gems / Custom Agents Studio', sub: 'Create & customize agents', run: () => switchTab('gems') },
     { label: 'Tab: Arena Side-by-Side Compare', sub: 'Compare 2 models or Gems', run: () => switchTab('arena') },
-    { label: 'Tab: Dashboard & HF Hub', sub: 'Metrics, tuning & HF search', run: () => switchTab('dash') },
+    { label: 'Tab: Live Architecture Diagram', sub: 'Animated real-time engine dataflow', run: () => switchTab('arch') },
+    { label: 'Tab: Dashboard, Doctor & HF Hub', sub: 'Metrics, auto-detect & HF search', run: () => switchTab('dash') },
+    { label: 'Tab: About Kiln & Version Info', sub: 'Build stamp, machine specs & updates', run: () => switchTab('about') },
   ];
   for (const it of items.filter(x => !qq || x.label.toLowerCase().includes(qq) || (x.sub || '').toLowerCase().includes(qq))) {
     const row = document.createElement('div'); row.className = 'cmd-item';
@@ -1878,11 +2055,14 @@ window.addEventListener('keydown', (e) => {
 });
 
 // Version & GitHub Releases Update Check
+let lastUpdateInfo = null;
 async function checkUpdates(force = false) {
   const stEl = $('#d-update-status');
+  const abBanner = $('#ab-update-banner');
   if (stEl && force) stEl.textContent = 'Checking GitHub Releases…';
   try {
     const r = await fetch(originUrl + '/kiln/update-check' + (force ? '?force=1' : '')).then(x => x.json());
+    lastUpdateInfo = r;
     const badge = $('#hdr-update');
     if (r.update_available && r.latest) {
       badge.textContent = `⬆ v${r.latest}`;
@@ -1896,8 +2076,18 @@ async function checkUpdates(force = false) {
         a.textContent = `Update available: v${r.latest} (current v${r.current})`;
         stEl.appendChild(a);
       }
+      if (abBanner) {
+        abBanner.style.display = 'block';
+        abBanner.replaceChildren();
+        const strong = document.createElement('strong'); strong.textContent = `Update available: Kiln v${r.latest} `;
+        const a = document.createElement('a'); a.href = r.release_url; a.target = '_blank'; a.rel = 'noopener';
+        a.style.cssText = 'color:var(--ok);text-decoration:underline;margin-left:6px';
+        a.textContent = 'Download from GitHub Releases ↗';
+        abBanner.append(strong, a);
+      }
     } else {
       badge.style.display = 'none';
+      if (abBanner) abBanner.style.display = 'none';
       if (stEl) {
         stEl.textContent = r.status === 'no_releases_yet'
           ? `v${r.current} · no GitHub release published yet`
@@ -1906,16 +2096,419 @@ async function checkUpdates(force = false) {
           : `Up to date (v${r.current}${r.latest ? ` · latest v${r.latest}` : ''})`;
       }
     }
+    if ($('#view-about').classList.contains('active')) renderAboutRelease();
   } catch {
     if (stEl) stEl.textContent = 'Update check unavailable';
   }
 }
 $('#btn-check-update').onclick = () => checkUpdates(true);
+$('#btn-ab-check-update').onclick = () => checkUpdates(true);
+
+// DEPENDENCY AUTO-DETECT & SELF-HEALING DOCTOR
+async function refreshDoctor() {
+  try {
+    const doc = await fetch(originUrl + '/kiln/doctor').then(x => x.json());
+    const sum = doc.summary || {};
+    $('#d-doc-summary').textContent = `${sum.ok || 0} ok · ${sum.warn || 0} warn · ${sum.fail || 0} fail`;
+    const body = $('#d-doctor-body'); body.replaceChildren();
+    for (const c of (doc.checks || [])) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td'); tdName.style.fontWeight = '600'; tdName.textContent = c.name;
+      const tdSt = document.createElement('td');
+      const pill = document.createElement('span'); pill.className = 'doc-pill ' + (c.status || 'info'); pill.textContent = c.status || 'info';
+      tdSt.appendChild(pill);
+      const tdDet = document.createElement('td'); tdDet.className = 'mono'; tdDet.style.fontSize = '11.5px'; tdDet.textContent = c.detail || '';
+      const tdAct = document.createElement('td'); tdAct.className = 'nowrap';
+      if (c.fix && c.fix.id) {
+        const b = document.createElement('button'); b.className = 'btn sm'; b.textContent = c.fix.label || 'Fix';
+        b.onclick = async () => {
+          b.disabled = true; b.textContent = 'Running…';
+          const res = await fetch(originUrl + '/kiln/doctor/fix', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: c.fix.id })
+          }).then(x => x.json());
+          const msg = $('#d-doc-msg');
+          msg.style.display = 'block';
+          msg.style.color = res.ok ? 'var(--ok)' : 'var(--err)';
+          msg.textContent = res.message || (res.ok ? 'Fixed.' : 'Failed.');
+          await Promise.all([refreshDoctor(), refreshDashboard()]);
+        };
+        tdAct.appendChild(b);
+      } else {
+        tdAct.textContent = '—'; tdAct.style.color = 'var(--text-muted)';
+      }
+      tr.append(tdName, tdSt, tdDet, tdAct); body.appendChild(tr);
+    }
+  } catch { /* ignore */ }
+}
+$('#btn-run-doctor').onclick = refreshDoctor;
+
+// LIVE ANIMATED ARCHITECTURE DIAGRAM (Harnessmith-inspired schematic + moving SVG packets)
+let archPulseDemo = false;
+let archPulseTick = 0;
+let archPulseTimer = null;
+function escXml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function svgBox(x, y, w, h, l1, l2, cls = '', l2cls = 't2', id = '', tab = '') {
+  return `<g class="bx ${cls}"${id ? ` id="${id}"` : ''}${tab ? ` data-jump="${tab}"` : ''}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4"/><text class="t1" x="${x + w / 2}" y="${y + h / 2 - (l2 ? 3 : -4)}" text-anchor="middle">${escXml(l1)}</text>${l2 ? `<text class="${l2cls}" x="${x + w / 2}" y="${y + h / 2 + 11}" text-anchor="middle">${escXml(l2)}</text>` : ''}</g>`;
+}
+function svgNum(x, y, n) {
+  return `<g class="num"><circle cx="${x}" cy="${y}" r="9"/><text x="${x}" y="${y + 3.5}">${n}</text></g>`;
+}
+const KILN_SVG_DEFS = `<defs><marker id="k-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path class="ahp" d="M0,0 L10,5 L0,10 z"/></marker></defs>`;
+
+async function refreshArch(preloadedStatus = null) {
+  try {
+    const [st, reqs, cache] = await Promise.all([
+      preloadedStatus ? Promise.resolve(preloadedStatus) : fetch(originUrl + '/kiln/status').then(x => x.json()),
+      fetch(originUrl + '/kiln/metrics').then(x => x.json()),
+      fetch(originUrl + '/kiln/cache').then(x => x.json()),
+    ]);
+    renderArchitecture(st, reqs, cache);
+  } catch { /* ignore */ }
+}
+
+function renderArchitecture(st, reqs, cache) {
+  const loaded = st.loaded || [];
+  const primary = loaded[0] || null;
+  const reqList = reqs?.requests || [];
+  const cacheFiles = cache?.files || [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const recentReq = reqList.length ? reqList[reqList.length - 1] : null;
+  const recentActive = recentReq && (nowSec - (recentReq.ts || 0) < 12);
+  const realBusy = loaded.some(b => (b.inflight || 0) > 0);
+  const sim = archPulseDemo;
+  const anyFlow = realBusy || recentActive || sim;
+
+  let pt = 0, ct = 0, tpsSum = 0, tpsCnt = 0, busySlots = 0, pinnedSlots = 0, totalSlots = 0;
+  for (const b of loaded) {
+    pt += b.telemetry?.prompt_tokens || 0;
+    ct += b.telemetry?.cached_tokens || 0;
+    if (b.telemetry?.avg_decode_tps > 0) { tpsSum += b.telemetry.avg_decode_tps; tpsCnt++; }
+    for (const s of (b.slots || [])) {
+      totalSlots++;
+      if (s.busy) busySlots++;
+      if (s.has_session) pinnedSlots++;
+    }
+  }
+  const cachePct = pt > 0 ? ((ct / pt) * 100).toFixed(1) : (sim ? '99.7' : '0.0');
+  const avgTps = tpsCnt ? (tpsSum / tpsCnt).toFixed(1) : (sim ? '99.2' : '0.0');
+  const rssGb = ((st.memory_rss_bytes || st.memory_estimated_bytes || 0) / 1e9).toFixed(1);
+
+  // Live telemetry bar
+  const lb = $('#arch-livebar'); lb.replaceChildren();
+  const mkSpan = (htmlTxt, val) => {
+    const sp = document.createElement('span');
+    sp.textContent = htmlTxt + ' ';
+    const b = document.createElement('b'); b.textContent = val; sp.appendChild(b);
+    return sp;
+  };
+  const statusSpan = document.createElement('span');
+  const dot = document.createElement('span'); dot.className = 'dot ' + (anyFlow ? 'hot' : 'live'); dot.style.marginRight = '6px'; dot.style.display = 'inline-block';
+  statusSpan.append(dot, document.createTextNode(sim ? 'SIMULATED SWARM PULSE' : realBusy ? 'GENERATING LIVE' : primary ? 'ENGINE READY' : 'IDLE'));
+  lb.append(
+    statusSpan,
+    mkSpan('MODEL', primary ? primary.model : 'none loaded'),
+    mkSpan('SLOTS', sim ? '4/4 ACTIVE' : `${busySlots} busy · ${pinnedSlots} pinned / ${totalSlots || 4}`),
+    mkSpan('KV CACHE HIT', cachePct + '%'),
+    mkSpan('SPEED', avgTps + ' tok/s'),
+    mkSpan('NVME PREFIXES', String(cacheFiles.length)),
+    mkSpan('RSS', rssGb + ' GB'),
+  );
+
+  // Figure 1 — Live Architecture SVG
+  const slotsData = primary?.slots?.length ? primary.slots.slice(0, 4) : [
+    { id: 0, busy: false, has_session: false },
+    { id: 1, busy: false, has_session: false },
+    { id: 2, busy: false, has_session: false },
+    { id: 3, busy: false, has_session: false },
+  ];
+  const slotCount = slotsData.length;
+  const slotH = 58, slotGap = 10, slotTop = 76;
+
+  let o = `<svg viewBox="0 0 1120 495" role="img" aria-label="Kiln live system architecture">${KILN_SVG_DEFS}`;
+  // Process boundary
+  o += `<rect class="grp" x="164" y="14" width="942" height="432" rx="8"/><text class="t3" x="178" y="31">KILN ENGINE PROCESS (RUST · AXUM :11435 · ZERO-COPY GGUF · SLOTROUTER)</text>`;
+
+  // Sources boundary
+  o += `<rect class="grp" x="10" y="64" width="136" height="296" rx="8"/><text class="t3" x="20" y="81">CLIENTS &amp; GEMS</text>`;
+  o += svgBox(20, 96, 116, 46, 'KILN STUDIO', 'CHAT · ARENA · SWARM', anyFlow ? 'live' : '', 't2', 'k-src-ui', 'chat');
+  o += svgBox(20, 156, 116, 46, 'CUSTOM GEMS', `${allAgents.length} VIRTUAL gem:id`, sim ? 'live' : '', 't2 tok', 'k-src-gem', 'gems');
+  o += svgBox(20, 216, 116, 46, 'AGENT APIS', 'OPENAI·OLLAMA·CLAUDE', recentActive ? 'live' : '', 't2', 'k-src-api', 'dash');
+  o += svgBox(20, 276, 116, 46, 'CLI & FIRE APP', 'MACOS TRAY · BENCH', 'dash', 't2', 'k-src-cli', 'about');
+  o += svgNum(78, 344, 1);
+
+  // Wires from sources -> HTTP Router
+  o += `<path class="main ${anyFlow ? 'hot' : ''}" d="M136,119 H156 V178 H188"/>`;
+  o += `<path class="main ${sim ? 'hot' : ''}" d="M136,179 H188"/>`;
+  o += `<path class="main" d="M136,239 H156 V178"/>`;
+  o += `<path class="main" d="M136,299 H156 V239"/>`;
+  o += `<path id="k-w-in" d="M136,119 H156 V178 H188" fill="none" stroke="none"/>`;
+  o += `<path id="k-w-gem" d="M136,179 H188" fill="none" stroke="none"/>`;
+
+  // Stage 2: HTTP Router + Gem Resolver
+  o += svgNum(254, 128, 2);
+  o += svgBox(190, 148, 128, 60, 'HTTP ROUTER', 'DIALECT + GEM RESOLVE', anyFlow ? 'live' : '', 't2', 'k-router', 'dash');
+
+  // Local Tool Engine below Router
+  const toolActive = sim || (recentReq && recentReq.path === '/kiln/tools/execute');
+  o += `<path class="evt ${toolActive ? 'hot' : ''}" id="k-w-tool" d="M254,208 V262"/>`;
+  o += svgBox(190, 266, 128, 52, 'LOCAL TOOLS', 'CALC · TIME · JSON', toolActive ? 'flash-tool' : '', 't2 tinfo', 'k-tools', 'gems');
+
+  // Wire Router -> SlotRouter
+  o += `<path class="main ${anyFlow ? 'hot' : ''}" id="k-w-r2s" d="M318,178 H366"/>`;
+  o += `<text class="t2" x="342" y="170" text-anchor="middle">ROUTE</text>`;
+
+  // Stage 3: Prefix-Aware SlotRouter
+  o += svgNum(434, 128, 3);
+  o += svgBox(368, 148, 132, 60, 'SLOTROUTER', `FNV1A PIN · ${cachePct}% HIT`, anyFlow ? 'live' : '', 't2 tok', 'k-slotrouter', 'dash');
+
+  // Two cylinders below SlotRouter: NVMe Prefix Cache + Zero-Copy GGUF Store
+  const cacheHot = sim || cacheFiles.length > 0;
+  o += `<path class="evt ${anyFlow ? 'hot' : ''}" id="k-w-nvme" d="M402,208 V256"/>`;
+  o += `<g class="bx ${anyFlow ? 'flash-cache' : ''}" data-jump="dash"><path class="cyl" d="M352,262 a50,8 0 0 0 100,0 a50,8 0 0 0 -100,0 v44 a50,8 0 0 0 100,0 v-44"/><text class="t1" x="402" y="286" text-anchor="middle">NVME KV</text><text class="t2 tok" x="402" y="299" text-anchor="middle">${cacheFiles.length} PREFIXES</text></g>`;
+
+  o += `<path class="evt" id="k-w-gguf" d="M468,208 V344 H452"/>`;
+  o += `<g class="bx" data-jump="dash"><path class="cyl" d="M352,350 a50,8 0 0 0 100,0 a50,8 0 0 0 -100,0 v44 a50,8 0 0 0 100,0 v-44"/><text class="t1" x="402" y="374" text-anchor="middle">GGUF STORE</text><text class="t2" x="402" y="387" text-anchor="middle">${st.models_servable || 0} ZERO-COPY</text></g>`;
+
+  // Stage 4: Parallel Continuous-Batching Slots
+  const slotsBoxH = slotCount * (slotH + slotGap) + 34;
+  o += `<rect class="grp" x="530" y="54" width="556" height="${slotsBoxH}" rx="8"/><text class="t3" x="542" y="70">CONTINUOUS BATCHING SLOTS (-np ${slotCount} --kv-unified · ${primary ? escXml(primary.profile?.kv_type || 'q8_0') : 'q8_0'} KV)</text>`;
+  o += svgNum(1068, 70, 4);
+  o += `<path class="main ${anyFlow ? 'hot' : ''}" d="M500,178 H516"/>`;
+
+  const microStages = [['PREFILL', 'RESTORE'], ['KV / SSM', 'Q8_0 POOL'], ['DECODE', 'SPECULATE'], ['STREAM', 'SSE / NDJSON']];
+  for (let i = 0; i < slotCount; i++) {
+    const s = slotsData[i];
+    const y = slotTop + i * (slotH + slotGap);
+    const cy = y + slotH / 2;
+    const isBusy = s.busy || (sim && (archPulseTick + i) % 2 === 0);
+    const isPin = s.has_session || sim;
+    const sCls = isBusy ? 'live' : isPin ? 'pinned' : 'dash';
+    const sLbl = isBusy ? 'GENERATING' : isPin ? 'PINNED · CACHED' : 'EMPTY SLOT';
+    o += `<path class="main ${isBusy ? 'hot' : ''}" d="M516,178 V${cy} H542"/>`;
+    o += `<path id="k-w-sl-${i}" d="M318,178 H516 V${cy} H542" fill="none" stroke="none"/>`;
+    o += `<g class="bx ${sCls}" data-jump="dash"><rect x="542" y="${y}" width="532" height="${slotH}" rx="5"/></g>`;
+    o += `<text class="t1" x="552" y="${y + 15}">SLOT ${s.id}</text><text class="t2 ${isBusy ? 'tacc' : isPin ? 'tok' : ''}" x="1064" y="${y + 15}" text-anchor="end">${sLbl}</text>`;
+    microStages.forEach(([a, b], j) => {
+      const mx = 552 + j * 130;
+      const activeMicro = isBusy && ((archPulseTick + i) % 4 === j);
+      o += svgBox(mx, y + 22, 114, 29, a, b, activeMicro ? 'now' : (isBusy || isPin) ? '' : 'off', 't2', '', 'dash');
+      if (j < 3) o += `<path class="data" d="M${mx + 114},${y + 36} H${mx + 128}"/>`;
+    });
+    if (isBusy) {
+      o += `<circle r="4.5" class="pkt"><animateMotion dur="${(1.1 + i * 0.18).toFixed(2)}s" repeatCount="indefinite"><mpath href="#k-w-sl-${i}"/></animateMotion></circle>`;
+    }
+  }
+
+  // Metal GPU & Speculative Engine box below Slots
+  const gpuY = slotTop + slotCount * (slotH + slotGap) + 32;
+  const specType = primary?.profile?.spec_type || 'ngram-map-k4v';
+  o += svgBox(542, gpuY, 260, 52, 'METAL GPU · LLAMA-SERVER', `${st.llama_server?.version || '1.1.0'} · ${avgTps} TOK/S`, anyFlow ? 'live' : '', 't2 tacc', 'k-gpu', 'dash');
+  o += svgBox(818, gpuY, 256, 52, 'SPECULATIVE DECODER', `${specType.toUpperCase()} · CHECKPOINTS`, anyFlow ? 'pinned' : '', 't2 tok', 'k-spec', 'dash');
+  o += `<path class="evt ${anyFlow ? 'hot' : ''}" id="k-w-gpu" d="M672,${slotTop + slotCount * (slotH + slotGap) + 8} V${gpuY - 2}"/>`;
+  o += `<path class="evt ${anyFlow ? 'hot' : ''}" id="k-w-spec" d="M946,${slotTop + slotCount * (slotH + slotGap) + 8} V${gpuY - 2}"/>`;
+
+  // Animated packets on shared wires
+  if (anyFlow) {
+    o += `<circle r="4.5" class="pkt"><animateMotion dur="1.0s" repeatCount="indefinite"><mpath href="#k-w-in"/></animateMotion></circle>`;
+    o += `<circle r="4" class="pkt cache"><animateMotion dur="1.15s" repeatCount="indefinite"><mpath href="#k-w-nvme"/></animateMotion></circle>`;
+    o += `<circle r="4" class="pkt gpu"><animateMotion dur="0.9s" repeatCount="indefinite"><mpath href="#k-w-gpu"/></animateMotion></circle>`;
+    o += `<circle r="3.8" class="pkt gpu"><animateMotion dur="1.1s" repeatCount="indefinite"><mpath href="#k-w-spec"/></animateMotion></circle>`;
+  }
+  if (sim) {
+    o += `<circle r="4" class="pkt"><animateMotion dur="0.85s" repeatCount="indefinite"><mpath href="#k-w-gem"/></animateMotion></circle>`;
+  }
+  if (toolActive) {
+    o += `<circle r="4" class="pkt tool"><animateMotion dur="0.95s" repeatCount="indefinite"><mpath href="#k-w-tool"/></animateMotion></circle>`;
+  }
+
+  // Return stream loop at bottom
+  o += `<path class="main ${anyFlow ? 'hot' : ''}" id="k-w-ret" d="M1086,210 H1104 V468 H78 V364"/>`;
+  if (anyFlow) {
+    o += `<circle r="4.5" class="pkt"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#k-w-ret"/></animateMotion></circle>`;
+  }
+  o += svgNum(120, 468, 5);
+  o += `<text class="t2" x="138" y="463">ZERO-BUFFER SSE / NDJSON TOKEN STREAM + LIVE TTFT · TOK/S · KV CACHE TELEMETRY BACK TO CLIENTS</text>`;
+
+  // Legend
+  o += `<g transform="translate(188,432)"><circle cx="6" cy="-3" r="4" class="pkt"/><text class="t2" x="16" y="0">REQUEST FLOW</text><circle cx="112" cy="-3" r="4" class="pkt cache"/><text class="t2" x="122" y="0">NVME KV CACHE</text><circle cx="232" cy="-3" r="4" class="pkt tool"/><text class="t2" x="242" y="0">LOCAL TOOLS</text><circle cx="336" cy="-3" r="4" class="pkt gpu"/><text class="t2" x="346" y="0">METAL GPU / SPEC</text></g>`;
+  o += `</svg>`;
+
+  const fig1 = $('#arch-fig1');
+  fig1.innerHTML = o;
+  fig1.querySelectorAll('[data-jump]').forEach(g => {
+    g.addEventListener('click', () => switchTab(g.getAttribute('data-jump')));
+  });
+
+  // Figure 2 — 8-stage Request & Cache Lifecycle
+  const lifeStages = [
+    ['1. REQUEST', 'OAI/OLLAMA'],
+    ['2. GEM/DIALECT', 'PROMPT+DOCS'],
+    ['3. PREFIX HASH', 'FNV1A ROOT'],
+    ['4. NVME CACHE', '~70MS LOAD'],
+    ['5. SLOT PIN', 'ZERO EVICT'],
+    ['6. METAL GPU', 'Q8_0 KV'],
+    ['7. TOOL LOOP', 'CALC/JSON'],
+    ['8. STREAM', 'SSE + HUD']
+  ];
+  const W = 118, G = 18, X = i => 14 + i * (W + G);
+  let f2 = `<svg viewBox="0 0 1100 175" role="img" aria-label="Kiln request lifecycle">${KILN_SVG_DEFS}`;
+  const activeStage = sim ? (archPulseTick % lifeStages.length) : realBusy ? 5 : recentActive ? 7 : -1;
+  lifeStages.forEach(([a, b], i) => {
+    const cls = i === activeStage ? 'now' : (activeStage > i ? 'pinned' : '');
+    f2 += svgBox(X(i), 36, W, 48, a, b, cls, 't2');
+    if (i < lifeStages.length - 1) {
+      f2 += `<path class="data" id="k-l2-${i}" d="M${X(i) + W},60 H${X(i + 1) - 2}"/>`;
+      if (anyFlow && (i === activeStage || sim)) {
+        f2 += `<circle r="3.5" class="pkt"><animateMotion dur="0.7s" repeatCount="indefinite"><mpath href="#k-l2-${i}"/></animateMotion></circle>`;
+      }
+    }
+  });
+  f2 += `<path class="evt" d="M${X(3) + 59},84 V126"/><text class="t2 tok" x="${X(3) + 6}" y="142">SINGLE-FLIGHT PREFILL</text><text class="t2" x="${X(3) + 6}" y="155">SHARED ACROSS 4+ AGENTS</text>`;
+  f2 += `<path class="evt" d="M${X(5) + 59},84 V126"/><text class="t2 tacc" x="${X(5) + 6}" y="142">CONTINUOUS BATCHING</text><text class="t2" x="${X(5) + 6}" y="155">UP TO 10.0× FASTER SWARMS</text>`;
+  f2 += `<path class="evt" d="M${X(6) + 59},36 V18 H${X(1) + 59} V34"/><text class="t2 tinfo" x="${X(3) + 30}" y="14">TOOL RESULT LOOP (AUTOMATIC MULTI-STEP TOOL EXECUTION)</text>`;
+  f2 += `</svg>`;
+  $('#arch-fig2').innerHTML = f2;
+
+  // Live "Where It Reaches Now" table
+  const wb = $('#arch-where-body'); wb.replaceChildren();
+  const rows = [];
+  for (const b of loaded) {
+    for (const s of (b.slots || [])) {
+      rows.push([
+        `${b.model} · Slot ${s.id}`,
+        s.busy ? 'GENERATING' : s.has_session ? 'PINNED' : 'EMPTY',
+        `:${b.port} (${b.profile?.kv_type || 'q8_0'} · ${b.profile?.spec_type || 'none'})`,
+        `${((b.telemetry?.cache_hit_rate || 0) * 100).toFixed(1)}%`,
+        `${(b.telemetry?.avg_decode_tps || 0).toFixed(1)} tok/s`
+      ]);
+    }
+  }
+  for (const r of reqList.slice(-4).reverse()) {
+    rows.push([
+      `Recent · Slot ${r.slot}`,
+      'COMPLETED',
+      `${r.path} (${r.model})`,
+      r.prompt_tokens > 0 ? `${((r.cached_tokens / (r.prompt_tokens + r.cached_tokens)) * 100).toFixed(0)}%` : '—',
+      `${(r.tps || 0).toFixed(1)} tok/s (${r.wall_ms}ms)`
+    ]);
+  }
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td'); td.colSpan = 5; td.style.color = 'var(--text-muted)';
+    td.textContent = 'Idle — send a Chat message, launch Arena/Swarm, or click Simulate Live Swarm above.';
+    tr.appendChild(td); wb.appendChild(tr);
+  } else {
+    for (const cols of rows) {
+      const tr = document.createElement('tr');
+      cols.forEach((v, idx) => {
+        const td = document.createElement('td');
+        if (idx !== 1) td.className = 'mono';
+        if (idx === 1) {
+          const sp = document.createElement('span');
+          sp.className = 'doc-pill ' + (v === 'GENERATING' ? 'warn' : v === 'PINNED' || v === 'COMPLETED' ? 'ok' : 'info');
+          sp.textContent = v; td.appendChild(sp);
+        } else {
+          td.textContent = v;
+        }
+        tr.appendChild(td);
+      });
+      wb.appendChild(tr);
+    }
+  }
+}
+
+$('#btn-arch-refresh').onclick = () => refreshArch();
+$('#btn-arch-pulse').onclick = () => {
+  archPulseDemo = !archPulseDemo;
+  $('#btn-arch-pulse').textContent = archPulseDemo ? '■ Stop Swarm Simulation' : '⚡ Simulate Live Swarm';
+  if (archPulseDemo) {
+    archPulseTimer = setInterval(() => { archPulseTick++; if ($('#view-arch').classList.contains('active')) refreshArch(); }, 1100);
+  } else if (archPulseTimer) {
+    clearInterval(archPulseTimer); archPulseTimer = null;
+  }
+  refreshArch();
+};
+
+// ABOUT PAGE (PortalControl-style structured facts + Copy System Report)
+let lastSystemInfo = null;
+function fillFacts(el, pairs) {
+  el.replaceChildren();
+  for (const [k, v, isMono] of pairs) {
+    if (v === null || v === undefined || v === '') continue;
+    const dk = document.createElement('div'); dk.className = 'fk'; dk.textContent = k;
+    const dv = document.createElement('div'); dv.className = 'fv' + (isMono ? ' mono' : ''); dv.textContent = String(v);
+    el.append(dk, dv);
+  }
+}
+function renderAboutRelease() {
+  const r = lastUpdateInfo;
+  fillFacts($('#ab-release'), [
+    ['Update channel', 'GitHub Releases (auto-built)'],
+    ['Repository', 'github.com/surenjanath/kiln', true],
+    ['Latest release', r?.latest ? 'v' + r.latest : (r?.status || 'checking…'), true],
+    ['Status', r?.update_available ? `Update available (v${r.latest})` : 'Up to date'],
+  ]);
+}
+async function refreshAbout() {
+  try {
+    const sys = await fetch(originUrl + '/kiln/system').then(x => x.json());
+    lastSystemInfo = sys;
+    const b = sys.build || {}, m = sys.machine || {}, rt = sys.runtime || {}, f = sys.files || {};
+    const builtStr = b.built_at ? new Date(b.built_at * 1000).toLocaleString() : 'dev build';
+    const upMin = Math.floor((rt.uptime_secs || 0) / 60);
+    const upStr = upMin >= 60 ? `${Math.floor(upMin / 60)}h ${upMin % 60}m` : `${upMin}m ${(rt.uptime_secs || 0) % 60}s`;
+    $('#ab-subtitle').textContent = `Version ${b.version} · commit ${b.commit || 'dev'} · created by ${b.author}`;
+    fillFacts($('#ab-build'), [
+      ['Version', 'v' + b.version, true],
+      ['Author', b.author],
+      ['Commit', b.commit || 'not recorded', true],
+      ['Built', builtStr],
+      ['Platform', `${b.os}/${b.arch}`, true],
+      ['llama.cpp', b.llama_server_version || 'detected', true],
+    ]);
+    const acc = m.accelerator || {};
+    fillFacts($('#ab-machine'), [
+      ['Computer', m.hostname],
+      ['System', m.os_version],
+      ['Processors', `${m.cpus || '?'} CPU cores`],
+      ['Accelerator', [acc.backend, acc.device, acc.gpu_cores ? `${acc.gpu_cores} GPU cores` : null].filter(Boolean).join(' · ')],
+      ['Memory', `${((m.mem_total_bytes || 0) / (1024 ** 3)).toFixed(0)} GB total · ${((m.mem_budget_bytes || 0) / (1024 ** 3)).toFixed(1)} GB budget`],
+    ]);
+    fillFacts($('#ab-runtime'), [
+      ['Address', originUrl, true],
+      ['Process ID', String(rt.pid || '?'), true],
+      ['Uptime', upStr],
+      ['Models ready', `${rt.models_servable || 0} servable (${rt.models_total || 0} total)`],
+      ['Custom Gems', `${rt.gems_count || 0} configured`],
+      ['Active backends', String(rt.loaded_backends || 0)],
+    ]);
+    renderAboutRelease();
+    fillFacts($('#ab-files'), [
+      ['Executable', f.executable, true],
+      ['llama-server', b.llama_server_path, true],
+      ['Config', f.config + (f.config_exists ? ' (active)' : ' (auto-defaults)'), true],
+      ['Custom Gems', f.agents, true],
+      ['NVMe KV cache', f.slot_cache_dir, true],
+      ['Ollama store', f.ollama_store || 'not found', true],
+      ['HF Hub cache', f.hf_cache || 'not found', true],
+    ]);
+  } catch { /* ignore */ }
+}
+$('#btn-ab-copy').onclick = () => {
+  if (!lastSystemInfo) return;
+  const txt = JSON.stringify(lastSystemInfo, null, 2);
+  navigator.clipboard.writeText(txt);
+  $('#btn-ab-copy').textContent = 'Copied!';
+  setTimeout(() => $('#btn-ab-copy').textContent = 'Copy System Report', 1400);
+};
 
 // Boot
 renderChatList();
 renderMessages();
-Promise.all([loadModels(), loadAgents()]).then(() => { updateActiveGemBanner(); refreshStatus(); checkUpdates(false); });
+Promise.all([loadModels(), loadAgents()]).then(() => { updateActiveGemBanner(); refreshStatus(); checkUpdates(false); refreshDoctor(); });
 setInterval(refreshStatus, 2500);
 </script>
 </body>

@@ -7,6 +7,7 @@
 
 pub mod agents_api;
 pub mod anthropic;
+pub mod doctor;
 pub mod ollama;
 pub mod think;
 pub mod version;
@@ -238,6 +239,9 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(|| async { Json(version::build_info_json()) }),
         )
         .route("/kiln/update-check", get(version::update_check))
+        .route("/kiln/system", get(doctor::system_info))
+        .route("/kiln/doctor", get(doctor::run_doctor))
+        .route("/kiln/doctor/fix", post(doctor::apply_fix))
         .route("/kiln/models", get(kiln_models))
         .route("/kiln/metrics", get(kiln_metrics))
         .route("/kiln/cache", get(kiln_cache_list).delete(kiln_cache_clear))

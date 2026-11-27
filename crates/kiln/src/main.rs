@@ -979,6 +979,7 @@ async fn update_cmd() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {

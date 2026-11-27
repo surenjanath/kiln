@@ -23,6 +23,9 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
     private var updateVersion: String? = nil
     private var updateURL: String = "https://github.com/surenjanath/kiln/releases"
     private var lastUpdateCheck: Date = .distantPast
+    private var currentVersion: String = "0.2.0"
+    private var currentCommit: String = ""
+    private var llamaVersion: String = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -254,8 +257,12 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
                 return
             }
 
-            let ver = obj["version"] as? String ?? "0.1.0"
+            let ver = obj["version"] as? String ?? "0.2.0"
             let commit = obj["commit"] as? String
+            let llamaObj = obj["llama_server"] as? [String: Any]
+            self.currentVersion = ver
+            self.currentCommit = commit ?? ""
+            self.llamaVersion = llamaObj?["version"] as? String ?? ""
             let loaded = obj["loaded"] as? [[String: Any]] ?? []
             var busy = false
             var names = Set<String>()
@@ -400,6 +407,10 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
         checkUp.target = self
         menu.addItem(checkUp)
 
+        let aboutItem = NSMenuItem(title: "About Kiln…", action: #selector(showAboutDialog), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let quit = NSMenuItem(title: "Quit Kiln", action: #selector(quitApp), keyEquivalent: "q")
@@ -475,6 +486,37 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
 
     @objc private func checkUpdatesClicked() {
         checkForUpdates(force: true)
+    }
+
+    @objc private func showAboutDialog() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Kiln v\(currentVersion)"
+        var lines = [
+            "Ultra-fast local LLM server & AI Agent Studio",
+            "Created by Surenjanath Singh",
+            ""
+        ]
+        if !currentCommit.isEmpty { lines.append("Build commit: \(currentCommit)") }
+        if !llamaVersion.isEmpty { lines.append("Engine: llama.cpp \(llamaVersion)") }
+        lines.append("Endpoint: \(baseURL)")
+        lines.append("GitHub: https://github.com/surenjanath/kiln")
+        if let up = updateVersion {
+            lines.append("\nUpdate available: v\(up)")
+        } else {
+            lines.append("\nStatus: Up to date")
+        }
+        alert.informativeText = lines.joined(separator: "\n")
+        alert.icon = makeFireImage(size: 64, online: true, hot: true)
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Open Kiln Studio")
+        alert.addButton(withTitle: "GitHub Releases")
+        let res = alert.runModal()
+        if res == .alertSecondButtonReturn {
+            openWebUI()
+        } else if res == .alertThirdButtonReturn {
+            openReleasePage()
+        }
     }
 
     private func checkForUpdates(force: Bool) {
