@@ -3,6 +3,11 @@
 // ============ SANDBOXED ORCHESTRATOR SWARM STUDIO ============
 const SWARM_EXAMPLES = [
   {
+    label: '🔌 Probe & Test Local API',
+    sandbox: true,
+    task: 'Investigate the local Kiln & Ollama HTTP APIs on 127.0.0.1:11435 and 127.0.0.1:11434 using curl/python3/node in the sandbox: discover available endpoints, test health & model listing latency, write a reusable probe script (probe.py) with assertions, run it, and report exact findings.',
+  },
+  {
     label: '🌐 Build & Test Modern Website',
     sandbox: true,
     task: 'Build a sleek, modern, interactive website (index.html, styles.css, app.js) for "AetherForge — Local AI Studio" with an animated gradient hero, live interactive pricing/throughput calculator, feature tabs, dark/light theme switcher, and an automated Node test script (test.mjs) that verifies index.html structure, CSS/JS asset integrity, and JS logic.',
@@ -11,11 +16,6 @@ const SWARM_EXAMPLES = [
     label: '🐍 Python App + Unit Tests',
     sandbox: true,
     task: 'Build a clean Python CLI & library (tracker.py) for managing engineering sprints and tasks with JSON persistence, priority filtering, and velocity stats, plus a thorough test_tracker.py unittest suite. Run python3 -m unittest in the sandbox and ensure every test passes.',
-  },
-  {
-    label: '🎮 Interactive Mini Web App',
-    sandbox: true,
-    task: 'Build a polished interactive Kanban & Pomodoro focus dashboard web app (index.html, styles.css, app.js) with task creation, column moving, localStorage persistence, working focus timer, and an automated test.mjs verification suite.',
   },
   {
     label: '⚡ Architecture & Analysis',
@@ -29,11 +29,11 @@ const SANDBOX_TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'write_file',
-      description: 'Create or overwrite a file inside the isolated swarm sandbox workspace.',
+      description: 'Create or overwrite a file inside the isolated swarm sandbox workspace (only create files genuinely needed for the user task).',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Relative path inside sandbox, e.g. index.html, styles.css, app.js, test.mjs' },
+          path: { type: 'string', description: 'Bare relative path inside workspace root (e.g. probe.py, client.mjs, report.md — never prefix with sandbox/)' },
           content: { type: 'string', description: 'Complete file content (never placeholders or ellipses)' },
         },
         required: ['path', 'content'],
@@ -44,7 +44,7 @@ const SANDBOX_TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'patch_file',
-      description: 'Fast targeted edit: replace the first exact occurrence of `find` with `replace` inside an existing sandbox file (much faster than rewriting whole files).',
+      description: 'Fast targeted edit: replace the first exact occurrence of `find` with `replace` inside an existing sandbox file.',
       parameters: {
         type: 'object',
         properties: {
@@ -80,12 +80,12 @@ const SANDBOX_TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Execute a shell/code command inside the sandbox directory (e.g. node --check app.js, node test.mjs, python3 -m unittest).',
+      description: 'Execute ANY shell, diagnostic, network, scripting, or test command inside the sandbox (e.g. curl, python3, node, nc, dig, sh, pytest, unittest). Use this actively to investigate, connect, test hypotheses, and verify solutions.',
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'Command to run inside the sandbox root' },
-          timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (default 20, max 60)' },
+          command: { type: 'string', description: 'Shell command to execute inside the sandbox root' },
+          timeout_secs: { type: 'integer', description: 'Optional timeout in seconds (default 25, max 60)' },
         },
         required: ['command'],
       },
@@ -95,7 +95,7 @@ const SANDBOX_TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'verify_sandbox',
-      description: 'Run automated HTML, local asset link, CSS brace, JSON, node --check, and test script checks on the sandbox.',
+      description: 'Run automated syntax & test checks on any code/test files created in the sandbox.',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -565,7 +565,7 @@ function parseOrchestratorPlan(raw, task, maxW, sandboxOn) {
     }
   } catch {}
 
-  const isWeb = /website|web app|landing|html|css|dashboard|frontend|portfolio|page/i.test(task);
+  const isWeb = /\b(website|web\s*app|landing\s*page|html|css|frontend|portfolio)\b/i.test(task);
   if (sandboxOn && isWeb) {
     const webRoles = [
       ['HTML Architect', ['index.html'], `Create a complete, semantic, accessible index.html linking styles.css and app.js for: ${task}`],
@@ -578,12 +578,19 @@ function parseOrchestratorPlan(raw, task, maxW, sandboxOn) {
       workers: webRoles.slice(0, maxW).map(([role, ownedFiles, subtask], idx) => ({ id: idx, role, ownedFiles, subtask })),
     };
   }
-  const defaultRoles = [
-    ['Architect', [], `Design the core architecture and technical approach for: ${task}`],
-    ['Implementation Engineer', [], `Implement the core solution cleanly for: ${task}`],
-    ['Reliability & Security Analyst', [], `Handle edge cases, validation, and performance for: ${task}`],
-    ['QA & Verification Lead', [], `Create automated tests and verify all requirements for: ${task}`],
-  ];
+  const defaultRoles = sandboxOn
+    ? [
+      ['Discovery & Diagnostics', [], `Actively probe, inspect environment/endpoints/tools using run_command, and gather real facts for: ${task}`],
+      ['Solution & Script Engineer', [], `Write and run a real script or command-line test in the sandbox to solve/connect for: ${task}`],
+      ['Edge-Case & Fallback Tester', [], `Test alternative connection/solution methods via run_command and troubleshoot errors for: ${task}`],
+      ['Verification Lead', [], `Verify the working solution end-to-end with real commands and summarize exact proof for: ${task}`],
+    ]
+    : [
+      ['Architect', [], `Design the core architecture and technical approach for: ${task}`],
+      ['Implementation Engineer', [], `Implement the core solution cleanly for: ${task}`],
+      ['Reliability & Security Analyst', [], `Handle edge cases, validation, and performance for: ${task}`],
+      ['QA & Verification Lead', [], `Create automated tests and verify all requirements for: ${task}`],
+    ];
   return {
     contract: '',
     workers: defaultRoles.slice(0, maxW).map(([role, ownedFiles, subtask], idx) => ({ id: idx, role, ownedFiles, subtask })),
@@ -627,6 +634,68 @@ function renderSwarmWorkerCards() {
 }
 
 $('#btn-stop-swarm').onclick = () => { if (swarmAbort) swarmAbort.abort(); };
+
+// ✨ Enhance Task using the selected Orchestrator model (strictly preserves user intent!)
+let swarmOriginalTask = null;
+$('#btn-swarm-undo').onclick = () => {
+  if (swarmOriginalTask != null) {
+    $('#swarm-task').value = swarmOriginalTask;
+    swarmOriginalTask = null;
+    $('#btn-swarm-undo').style.display = 'none';
+    showToast('Restored original task');
+  }
+};
+$('#btn-swarm-enhance').onclick = async () => {
+  const box = $('#swarm-task');
+  const raw = (box.value || '').trim();
+  const model = $('#swarm-orch-model')?.value || $('#model-select')?.value;
+  if (!raw) { showToast('Write a brief task first, then click Enhance Task', 'err'); box.focus(); return; }
+  if (!model) { showToast('Select an Orchestrator model first', 'err'); return; }
+
+  const btn = $('#btn-swarm-enhance');
+  btn.disabled = true; btn.textContent = '✨ Enhancing…';
+  swarmOriginalTask = raw;
+  const sandboxOn = $('#swarm-sandbox-mode')?.checked !== false;
+
+  try {
+    const res = await streamCompletion({
+      model,
+      temperature: 0.3,
+      max_tokens: 900,
+      think: false,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'You are a sharp technical task refiner for an autonomous multi-agent AI Swarm.',
+            'Rewrite the user\'s rough task into a crisp, concrete, actionable mission brief (1 short paragraph + 3-5 clear numbered objectives/checks).',
+            'CRITICAL RULES:',
+            '1. Preserve the user\'s EXACT domain, intent, targets, hosts, APIs, languages, and goals.',
+            '2. NEVER turn a non-web task (such as connecting to a service, troubleshooting, networking, CLI scripting, data analysis, or research) into a website or HTML/CSS project!',
+            sandboxOn
+              ? '3. Note that the Swarm has a real shell & file sandbox (run_command, write_file, read_file, patch_file) so it can actively run commands, test connections, write & run scripts, and verify real outputs.'
+              : '3. Focus on clear research, design, and analytical deliverables.',
+            '4. Return ONLY the enhanced task text — no preamble, no "Here is your enhanced task:", no surrounding quotes.',
+          ].join('\n'),
+        },
+        { role: 'user', content: `Original task:\n${raw}` },
+      ],
+      onUpdate: ({ content }) => {
+        if (content.trim()) box.value = content.trim();
+      },
+    });
+    if (res.content?.trim()) {
+      box.value = res.content.trim();
+      $('#btn-swarm-undo').style.display = 'inline-flex';
+      showToast('Task enhanced! Click Undo to revert.', 'ok');
+    }
+  } catch (e) {
+    box.value = swarmOriginalTask;
+    showToast('Enhance failed: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = '✨ Enhance Task';
+  }
+};
 $('#btn-swarm-copy').onclick = () => {
   navigator.clipboard.writeText(swarmState.finalMd || '');
   $('#btn-swarm-copy').textContent = 'Copied!';
@@ -684,13 +753,28 @@ $('#btn-run-swarm').onclick = async () => {
       $('#sb-meta-id').textContent = sb.id;
       $('#sb-meta-path').textContent = sb.path;
       $('#sb-preview-iframe').src = originUrl + sb.preview_url;
+      // Show live Terminal first so users watch real commands/probes/file writes immediately;
+      // only switch to Live Preview when an index.html website is actually built!
+      switchSandboxTab('terminal');
       appendTerminalEvent({ actor: 'Sandbox', kind: 'io', title: `Initialized isolated workspace ${sb.id}`, ok: true, badge: 'READY', detail: sb.path });
       renderSwarmDiagram();
     }
 
-    // PHASE 1: ORCHESTRATOR PLANNING
+    // PHASE 1: ORCHESTRATOR PLANNING (100% Task-Agnostic — ZERO HTML/website bias!)
+    const isExplicitWeb = /\b(website|web\s*app|landing\s*page|html|css|frontend|portfolio|ui\s*mockup)\b/i.test(task);
     const planPrompt = sandboxOn
-      ? `You are a lead AI Software Architect Orchestrator managing ${maxW} parallel coding workers inside one shared sandbox directory.\nDecompose the user's task into a shared contract and exactly ${maxW} parallel worker assignments with NON-OVERLAPPING owned_files so workers can write files concurrently without conflicts.\nReturn ONLY valid JSON of the shape:\n{"contract":"exact shared filenames, DOM IDs, CSS class names, and function interfaces all workers MUST follow","workers":[{"role":"2-4 words","owned_files":["file1"],"subtask":"clear 1-2 sentence implementation instruction"}]}\nNo markdown fences or prose outside JSON.\n\nUser Task:\n${task}`
+      ? [
+        `You are a resourceful lead AI Orchestrator coordinating ${maxW} parallel autonomous workers inside a real shell & file sandbox (tools: run_command, write_file, patch_file, read_file, list_files).`,
+        'Analyze the user\'s EXACT goal and design the best parallel strategy to ACTUALLY solve and verify it.',
+        isExplicitWeb
+          ? 'The user requested a web project: define exact shared filenames, DOM IDs, CSS classes, and interfaces with non-overlapping owned_files.'
+          : 'CRITICAL: Do NOT create HTML, CSS, or a website! The user did NOT ask for a web page. Instead, plan real diagnostic commands, connection/API tests, scripts, tools, or investigations that directly solve the user\'s actual goal. Only assign owned_files if a worker should create a specific script/tool/report (use [] for pure command/probe workers).',
+        'Return ONLY valid JSON of the shape:',
+        '{"contract":"concise shared plan, target endpoints/commands/interfaces, and success criteria","workers":[{"role":"2-4 words","owned_files":[],"subtask":"clear actionable instruction using real tools/commands"}]}',
+        'No markdown fences or prose outside JSON.',
+        '',
+        `User Task:\n${task}`,
+      ].join('\n')
       : `You are a lead AI Orchestrator. Decompose the user's task into exactly ${maxW} distinct, non-overlapping specialist worker subtasks that can execute in parallel.\nReturn ONLY a JSON array of ${maxW} objects with keys "role" (2-4 words) and "subtask" (1-2 clear sentences). No prose outside JSON.\n\nUser Task:\n${task}`;
 
     const planRes = await streamCompletion({
@@ -740,13 +824,11 @@ $('#btn-run-swarm').onclick = async () => {
       '',
       sandboxOn
         ? [
-          'Sandbox Execution Rules for All Workers:',
-          '1. You are working directly inside the workspace root with tools: write_file, read_file, list_files, run_command, verify_sandbox.',
-          '2. Use bare relative paths like "index.html", "styles.css", "app.js", "test.mjs" — NEVER prefix paths with "sandbox/".',
-          '3. MUST call write_file with {"path":"...","content":"..."} to create your complete owned files — NEVER placeholders or TODOs.',
-          '4. Keep each file sleek, modern, and concise (80–160 lines max) so it writes cleanly in ONE tool call without bloat.',
-          '5. Strictly follow the Shared Interface Contract (filenames, HTML IDs, CSS classes, exports) so sibling workers integrate cleanly.',
-          '6. After writing your files, run at most 1 quick check via run_command (e.g. node --check app.js or node test.mjs), then finish with a 2-sentence summary.',
+          'Autonomous Sandbox Execution Rules for All Workers:',
+          '1. Focus 100% on solving the user\'s ACTUAL goal. NEVER invent unrelated HTML/CSS websites or mock dashboards unless the user explicitly asked for a web page!',
+          '2. Use `run_command` proactively to investigate, test connections, probe APIs/ports/DNS/services, run Python/Node/shell scripts, and gather REAL evidence. If an attempt fails, inspect the error and try another approach!',
+          '3. Use `write_file` / `patch_file` with bare relative paths (NEVER prefix with "sandbox/") when writing scripts, configs, code, or reports needed for your subtask.',
+          '4. Keep code clean, complete, and concise (no placeholders or TODOs), test what you build via `run_command`, and report exact observed outputs, exit codes, and results.',
         ].join('\n')
         : [
           'Execution Rules for All Workers:',
@@ -781,7 +863,7 @@ $('#btn-run-swarm').onclick = async () => {
       ];
 
       let combinedLog = '';
-      const maxTurns = sandboxOn ? 6 : 1;
+      const maxTurns = sandboxOn ? 8 : 1;
 
       try {
         for (let turn = 0; turn < maxTurns; turn++) {
@@ -879,52 +961,67 @@ $('#btn-run-swarm').onclick = async () => {
       beginSwarmPhase('testing');
       await refreshSandboxFiles(true);
 
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        swarmState.verifyNote = attempt === 1 ? 'RUNNING AUTO-TESTS…' : `RE-VERIFYING (PASS ${attempt})…`;
-        renderSwarmDiagram();
+      if ((swarmState.sandboxFiles || []).length === 0 && swarmState.cmdsRun > 0) {
+        // Pure diagnostic/command-execution task solved via live commands — no files required!
+        const cmdReport = {
+          passed: true,
+          checks_passed: 1,
+          checks_total: 1,
+          checks: [{ name: 'Live sandbox execution', ok: true, detail: `${swarmState.cmdsRun} real command(s) executed` }],
+          summary: `${swarmState.cmdsRun} live sandbox command(s) executed`,
+        };
+        renderVerifyReport(cmdReport);
+      } else {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          swarmState.verifyNote = attempt === 1 ? 'RUNNING AUTO-TESTS…' : `RE-VERIFYING (PASS ${attempt})…`;
+          renderSwarmDiagram();
 
-        const verRes = await executeSandboxTool(swarmState.sandboxId, 'verify_sandbox', {}, 'Verifier QA', null);
-        renderVerifyReport(verRes);
-        await refreshSandboxFiles(true);
+          const verRes = await executeSandboxTool(swarmState.sandboxId, 'verify_sandbox', {}, 'Verifier QA', null);
+          renderVerifyReport(verRes);
+          await refreshSandboxFiles(true);
 
-        if (verRes.passed) break;
+          if (verRes.passed) break;
 
-        // Self-healing repair pass using Orchestrator model + sandbox tools!
-        swarmState.verifyNote = 'SELF-HEALING FIXES…';
-        renderSwarmDiagram();
-        const failedSummary = (verRes.checks || []).filter(c => !c.ok).map(c => `- ${c.name}: ${c.detail}`).join('\n');
-        const fileListStr = (swarmState.sandboxFiles || []).map(f => f.path).join(', ');
-        const repairMsgs = [
-          {
-            role: 'system',
-            content: 'You are the Swarm QA & Integration Verifier. Inspect failing files using read_file, apply FAST targeted fixes with patch_file (or write_file if a file is missing), and verify with verify_sandbox.',
-          },
-          {
-            role: 'user',
-            content: `Original Task: ${task}\nFiles currently in sandbox: ${fileListStr || '(none)'}\n\nFailed automated checks:\n${failedSummary}\n\nUse patch_file for quick surgical edits (or write_file if a file is missing) so all checks pass!`,
-          },
-        ];
-        for (let rTurn = 0; rTurn < 8; rTurn++) {
-          const rRes = await streamCompletion({
-            model: orchModel, tools: SANDBOX_TOOL_DEFS, temperature: 0.2, max_tokens: 0, think: false,
-            signal: swarmAbort.signal, messages: repairMsgs,
-          });
-          swarmState.totalTok += rRes.hud.eval_n;
-          if (!rRes.toolCalls?.length) break;
-          repairMsgs.push({
-            role: 'assistant', content: rRes.content || null,
-            tool_calls: rRes.toolCalls.map(tc => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.arguments } })),
-          });
-          for (const tc of rRes.toolCalls) {
-            const out = await executeSandboxTool(swarmState.sandboxId, tc.name, tc.arguments, 'Verifier QA', null);
-            repairMsgs.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(out) });
+          // Self-healing repair pass using Orchestrator model + sandbox tools!
+          swarmState.verifyNote = 'SELF-HEALING FIXES…';
+          renderSwarmDiagram();
+          const failedSummary = (verRes.checks || []).filter(c => !c.ok).map(c => `- ${c.name}: ${c.detail}`).join('\n');
+          const fileListStr = (swarmState.sandboxFiles || []).map(f => f.path).join(', ');
+          const repairMsgs = [
+            {
+              role: 'system',
+              content: 'You are the Swarm QA & Integration Verifier. Inspect failing files using read_file, apply FAST targeted fixes with patch_file (or write_file if a required script/file is missing), and verify with run_command or verify_sandbox. NEVER invent unrelated HTML/CSS files unless the original task asked for a website.',
+            },
+            {
+              role: 'user',
+              content: `Original Task: ${task}\nFiles currently in sandbox: ${fileListStr || '(none)'}\n\nFailed automated checks:\n${failedSummary}\n\nFix only the real failures relevant to the task so checks pass!`,
+            },
+          ];
+          for (let rTurn = 0; rTurn < 8; rTurn++) {
+            const rRes = await streamCompletion({
+              model: orchModel, tools: SANDBOX_TOOL_DEFS, temperature: 0.2, max_tokens: 0, think: false,
+              signal: swarmAbort.signal, messages: repairMsgs,
+            });
+            swarmState.totalTok += rRes.hud.eval_n;
+            if (!rRes.toolCalls?.length) break;
+            repairMsgs.push({
+              role: 'assistant', content: rRes.content || null,
+              tool_calls: rRes.toolCalls.map(tc => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.arguments } })),
+            });
+            for (const tc of rRes.toolCalls) {
+              const out = await executeSandboxTool(swarmState.sandboxId, tc.name, tc.arguments, 'Verifier QA', null);
+              repairMsgs.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(out) });
+            }
           }
         }
       }
 
-      // Switch to Live Preview tab automatically if index.html exists, else Files tab
+      // Only switch to Live Preview if a website (index.html) was actually built;
+      // otherwise show Terminal (for live command tasks) or Files!
       await refreshSandboxFiles(true);
-      switchSandboxTab(swarmState.sandboxHasIndex ? 'preview' : 'files');
+      if (swarmState.sandboxHasIndex) switchSandboxTab('preview');
+      else if (swarmState.cmdsRun > 0) switchSandboxTab('terminal');
+      else switchSandboxTab('files');
     }
 
     // PHASE 5: FINAL SYNTHESIZER

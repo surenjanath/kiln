@@ -1228,7 +1228,7 @@ fn serve_preview_file(state: &AppState, id: &str, rel: &str) -> Response {
             if rel == "index.html" {
                 let files = list_sandbox_files_sync(&root);
                 let list_html = if files.is_empty() {
-                    "<p style='color:#94a3b8'>Sandbox is ready — waiting for workers to write <code>index.html</code>…</p>".to_string()
+                    "<p style='color:#94a3b8'>Sandbox is active — switch to <b>Terminal &amp; Tool Log</b> or <b>Files</b> to watch live commands and scripts. Live Preview activates automatically if a task builds an <code>index.html</code>.</p>".to_string()
                 } else {
                     let items: String = files
                         .iter()

@@ -27,7 +27,7 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.7.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.7.1</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
@@ -361,10 +361,12 @@
             <label class="toggle" style="font-size:12.5px" title="Gives workers an isolated workspace to write files, run commands/tests, and preview websites live"><input type="checkbox" id="swarm-sandbox-mode" checked> 🧪 Code Sandbox &amp; Tests</label>
             <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Report</label>
           </div>
-          <textarea class="input" id="swarm-task" rows="3" style="width:100%;font-size:13.5px" placeholder="Describe a task — e.g. Build a sleek modern website and fully test it in the sandbox…"></textarea>
+          <textarea class="input" id="swarm-task" rows="3" style="width:100%;font-size:13.5px" placeholder="Describe ANY task — e.g. figure out how to connect to a service, debug an API, build &amp; test a website, or write &amp; run scripts in the sandbox…"></textarea>
           <div class="row between wrap" style="margin-top:10px;gap:8px">
             <div class="row wrap" id="swarm-examples" style="gap:6px"></div>
-            <div class="row">
+            <div class="row wrap" style="gap:6px">
+              <button class="btn sm" id="btn-swarm-undo" style="display:none" title="Revert to your original task text">↶ Undo</button>
+              <button class="btn magic" id="btn-swarm-enhance" title="Use the Orchestrator model to expand your rough goal into a clear, actionable Swarm task">✨ Enhance Task</button>
               <button class="btn danger" id="btn-stop-swarm" style="display:none">Stop Swarm</button>
               <button class="btn fire" id="btn-run-swarm">▶ Run Orchestrator Swarm</button>
             </div>
