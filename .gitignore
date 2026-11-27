@@ -1,2 +1,6 @@
 target/
+dist/
+Kiln.app/
 *.log
+.DS_Store
+

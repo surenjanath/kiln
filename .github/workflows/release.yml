@@ -1,0 +1,172 @@
+# Builds Kiln for macOS (Universal App with Fire Menu Bar Icon), Linux x64, and Windows x64,
+# and publishes them as a GitHub release named after the version in Cargo.toml.
+#
+# How to make a release: raise `version` in Cargo.toml and push to main.
+# A push that does not change the version builds nothing when the release for
+# that version already has all downloads; a release missing one is built again.
+# "Run workflow" on the Actions page always builds and replaces the files.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Read version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      build: ${{ steps.read.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          build=true
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && \
+             assets=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null); then
+            if echo "$assets" | grep -q -- '-macos-universal\.zip$' && \
+               echo "$assets" | grep -q -- '-linux-x64\.tar\.gz$' && \
+               echo "$assets" | grep -q -- '-windows-x64\.zip$'; then
+              echo "Release v$version already has all downloads; nothing to build."
+              build=false
+            else
+              echo "Release v$version is missing a download; building again."
+            fi
+          else
+            echo "Building release v$version."
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: macOS Universal
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Rust binary (Apple Silicon + Intel)
+        run: |
+          rustup update stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo test --workspace --release --locked
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Build Swift Menu Bar & Package Kiln.app
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          lipo -create -output kiln-universal \
+            target/aarch64-apple-darwin/release/kiln \
+            target/x86_64-apple-darwin/release/kiln
+          swiftc -O -target arm64-apple-macos13.0 -framework Cocoa macos/KilnMenuBar.swift -o KilnMenuBar-arm64
+          swiftc -O -target x86_64-apple-macos13.0 -framework Cocoa macos/KilnMenuBar.swift -o KilnMenuBar-x86_64
+          lipo -create -output KilnMenuBar-universal KilnMenuBar-arm64 KilnMenuBar-x86_64
+          KILN_BINARY="$PWD/kiln-universal" \
+          KILN_MENUBAR_BINARY="$PWD/KilnMenuBar-universal" \
+            ./scripts/build-macos-app.sh dist
+          ditto -c -k --keepParent dist/Kiln.app "Kiln-$v-macos-universal.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Kiln-*-macos-universal.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test & Build
+        run: |
+          rustup update stable
+          cargo test --workspace --release --locked
+          cargo build --release --locked
+      - name: Package
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          tar -czf "Kiln-$v-linux-x64.tar.gz" -C target/release kiln
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: Kiln-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test & Build
+        run: |
+          rustup update stable
+          cargo test --workspace --release --locked
+          cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ needs.version.outputs.version }}"
+          Compress-Archive -Path target\release\kiln.exe -DestinationPath "Kiln-$v-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Kiln-*-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [version, macos, linux, windows]
+    if: always() && needs.version.outputs.build == 'true' && (needs.macos.result == 'success' || needs.linux.result == 'success' || needs.windows.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          sha256sum Kiln-* > "Kiln-$VERSION-checksums.txt"
+          cat > ../notes.md <<EOF
+          ## Install Kiln $VERSION
+
+          **Prerequisite:** Install \`llama.cpp\` (\`brew install llama.cpp\` on macOS) so \`llama-server\` is on your PATH. Kiln reads your existing Ollama and Hugging Face GGUF models in-place with zero copies.
+
+          **macOS (Apple Silicon & Intel):**
+          Unzip \`Kiln-$VERSION-macos-universal.zip\` and move \`Kiln.app\` to \`/Applications\` (or run \`./Kiln.app/Contents/MacOS/kiln install\`). Since the app is not notarized, right-click \`Kiln.app\` → **Open** on first launch. It sits in your menu bar with a glowing 🔥 Fire icon and opens Kiln Studio at \`http://127.0.0.1:11435/\`.
+
+          **Linux x64:**
+          Extract \`Kiln-$VERSION-linux-x64.tar.gz\` and place \`kiln\` on your PATH (e.g. \`~/.local/bin/kiln\`), then run \`kiln serve\`.
+
+          **Windows x64:**
+          Unzip \`Kiln-$VERSION-windows-x64.zip\` and run \`kiln.exe serve\`.
+
+          **Updating:** Replace \`Kiln.app\` (or run \`kiln install\`) with the new release. Your configuration (\`~/.config/kiln/kiln.toml\`), custom Gems (\`~/.config/kiln/agents.json\`), and NVMe KV prefix cache (\`~/.cache/kiln/\`) are always preserved.
+          EOF
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" * --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "v$VERSION" * --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Kiln $VERSION" --notes-file ../notes.md --generate-notes
+          fi

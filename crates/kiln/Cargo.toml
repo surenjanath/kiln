@@ -1,0 +1,23 @@
+[package]
+name = "kiln"
+description = "A fast local model server for agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kiln"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+kiln-api = { path = "../kiln-api" }
+kiln-core = { path = "../kiln-core" }
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EmberCloud — Local & Edge AI Compute Platform</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+</head>
+<body>
+    <!-- Sticky Header -->
+    <header class="site-header">
+        <div class="container">
+            <a href="#" class="brand-logo">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 2C8 6 4 10 4 14C4 18.4183 7.58172 22 12 22C16.4183 22 20 18.4183 20 14C20 10 16 6 12 2Z" fill="url(#fire-gradient)"/>
+                    <defs>
+                        <linearGradient id="fire-gradient" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+                            <stop stop-color="#ffd166"/>
+                            <stop offset="1" stop-color="#d62828"/>
+                        </linearGradient>
+                    </defs>
+                </svg>
+                <span>EmberCloud</span>
+            </a>
+            <nav class="nav-links">
+                <a href="#features">Features</a>
+                <a href="#benchmarks">Benchmarks</a>
+                <a href="#playground">Playground</a>
+                <a href="#pricing">Pricing</a>
+                <a href="docs.html">Docs</a>
+            </nav>
+        </div>
+    </header>
+
+    <!-- Hero Section -->
+    <section class="hero">
+        <div class="container">
+            <h1>Local AI, <span class="fire-text">Reimagined</span>.</h1>
+            <p class="hero-sub">The fastest open-source inference engine for edge and on-premise deployments.</p>
+            <div class="hero-ctas">
+                <a href="#playground" class="btn-primary">Try the Playground</a>
+                <a href="docs.html" class="btn-secondary">Read the Docs</a>
+            </div>
+            <div class="hero-stats">
+                <div class="stat-card">
+                    <span class="stat-value">10.0x</span>
+                    <span class="stat-label">Swarm Speedup</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-value">99.7%</span>
+                    <span class="stat-label">KV Cache Hit</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-value">1.58s</span>
+                    <span class="stat-label">35B Load Time</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-value">-4.6 GB</span>
+                    <span class="stat-label">RAM Saved</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Features Bento Grid -->
+    <section id="features" class="section">
+        <div class="container">
+            <h2 class="section-title">Built for Scale</h2>
+            <div class="bento-grid">
+                <div class="feature-card">
+                    <h3>Swarm Inference</h3>
+                    <p>Split models across multiple GPUs and machines seamlessly.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Flash Attention 3</h3>
+                    <p>Optimized attention mechanisms for maximum throughput.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Zero-Copy Memory</h3>
+                    <p>Eliminate data duplication with our shared memory architecture.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>OpenAI Compatible</h3>
+                    <p>Drop-in replacement for your existing API integrations.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Edge Optimized</h3>
+                    <p>Run efficiently on consumer hardware and mobile devices.</p>
+                </div>
+                <div class="feature-card">
+                    <h3>Enterprise Secure</h3>
+                    <p>Full data sovereignty with on-premise deployment options.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Interactive Benchmarks -->
+    <section id="benchmarks" class="section">
+        <div class="container">
+            <h2 class="section-title">Performance Benchmarks</h2>
+            <div class="benchmark-controls">
+                <label for="bench-workload">Select Workload:</label>
+                <select id="bench-workload">
+                    <option value="swarm4">Swarm 4x GPU</option>
+                    <option value="loop2x6">Loop 2x6 Quant</option>
+                    <option value="parallel4">Parallel 4x Inference</option>
+                    <option value="single">Single GPU Baseline</option>
+                </select>
+            </div>
+            <div id="bench-bars" class="benchmark-bars">
+                <!-- JS populates animated bars here -->
+            </div>
+        </div>
+    </section>
+
+    <!-- Live API Playground -->
+    <section id="playground" class="section">
+        <div class="container">
+            <h2 class="section-title">Interactive Playground</h2>
+            <div class="playground-container">
+                <div class="api-tabs">
+                    <button class="api-tab active" data-api="openai">OpenAI</button>
+                    <button class="api-tab" data-api="ollama">Ollama</button>
+                    <button class="api-tab" data-api="anthropic">Anthropic</button>
+                </div>
+                <pre id="api-code">// Select a provider to see the code snippet</pre>
+                <button id="btn-copy-code">Copy Code</button>
+                
+                <div class="live-test-box">
+                    <h3>Live Test</h3>
+                    <input type="text" id="live-prompt" placeholder="Enter a prompt to test...">
+                    <button id="btn-test-live">Run Test</button>
+                    <pre id="live-output">Output will appear here...</pre>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Interactive Pricing -->
+    <section id="pricing" class="section">
+        <div class="container">
+            <h2 class="section-title">Pricing Calculator</h2>
+            <div class="pricing-controls">
+                <label>
+                    <input type="checkbox" id="billing-annual">
+                    Bill Annually (Save 20%)
+                </label>
+                <label>
+                    GPUs: <span id="gpu-count">1</span>
+                    <input type="range" id="gpu-slider" min="1" max="16" value="1">
+                </label>
+            </div>
+            <div class="pricing-tiers">
+                <div class="tier-card">
+                    <h3>Pro</h3>
+                    <p id="price-pro">$0/mo</p>
+                    <ul>
+                        <li>Single GPU</li>
+                        <li>Community Support</li>
+                    </ul>
+                </div>
+                <div class="tier-card featured">
+                    <h3>Cluster</h3>
+                    <p id="price-cluster">$500/mo</p>
+                    <div id="savings-badge">Save $100/yr</div>
+                    <ul>
+                        <li>Multi-GPU Swarm</li>
+                        <li>Priority Support</li>
+                    </ul>
+                </div>
+                <div class="tier-card">
+                    <h3>Enterprise</h3>
+                    <p>Custom</p>
+                    <ul>
+                        <li>On-Premise</li>
+                        <li>Dedicated Account</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Architecture Explorer -->
+    <section id="architecture" class="section">
+        <div class="container">
+            <h2 class="section-title">Architecture</h2>
+            <div class="arch-grid">
+                <div class="arch-step">
+                    <h3>1. Ingest</h3>
+                    <p>Models are loaded and quantized.</p>
+                </div>
+                <div class="arch-step">
+                    <h3>2. Shard</h3>
+                    <p>Weights are distributed across GPUs.</p>
+                </div>
+                <div class="arch-step">
+                    <h3>3. Infer</h3>
+                    <p>Swarm executes the forward pass.</p>
+                </div>
+                <div class="arch-step">
+                    <h3>4. Serve</h3>
+                    <p>Results are streamed back to the client.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section">
+        <div class="container">
+            <h2 class="section-title">FAQ</h2>
+            <details class="faq-item">
+                <summary>What hardware is supported?</summary>
+                <p>NVIDIA, AMD, and Apple Silicon.</p>
+            </details>
+            <details class="faq-item">
+                <summary>Is it open source?</summary>
+                <p>Yes, fully open source under Apache 2.0.</p>
+            </details>
+            <details class="faq-item">
+                <summary>How do I deploy to production?</summary>
+                <p>Use our Docker images or Kubernetes Helm charts.</p>
+            </details>
+            <details class="faq-item">
+                <summary>What models are supported?</summary>
+                <p>Llama, Mistral, Qwen, and more.</p>
+            </details>
+            <details class="faq-item">
+                <summary>Do you offer support?</summary>
+                <p>Yes, community and enterprise support tiers.</p>
+            </details>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+        <div class="container">
+            <p>&copy; 2024 EmberCloud. Built by Kiln + ornith:35b.</p>
+        </div>
+    </footer>
+</body>
+</html>

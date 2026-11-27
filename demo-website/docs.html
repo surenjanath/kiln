@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EmberCloud Docs — Technical Reference</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔥</text></svg>">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="index.html" class="brand-logo">
+        <svg class="fire-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2c.5 2.5 2 4.5 2 7a2 2 0 0 1-4 0c0-2.5 1.5-4.5 2-7z" fill="#ff6b2b" stroke="#ffd166"/>
+          <path d="M12 22c4 0 8-3 8-7 0-3-2-5-4-7-1 2-3 3-4 3s-3-1-4-3c-2 2-4 4-4 7 0 4 4 7 8 7z" fill="#d62828" opacity="0.8"/>
+          <path d="M12 22c-2 0-4-1-5-3s-1-4 1-6c1 1 2 2 4 2s3-1 4-2c2 2 2 4 1 6s-3 3-5 3z" fill="#ffd166"/>
+        </svg>
+        <span class="brand-text">EmberCloud Docs</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html#benchmarks">Benchmarks</a>
+        <a href="index.html#playground">Playground</a>
+        <a href="index.html#pricing">Pricing</a>
+        <a href="https://github.com/embercloud/kiln" target="blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="docs-layout">
+    <aside class="docs-sidebar">
+      <nav class="sidebar-nav">
+        <h3 class="sidebar-title">Quickstart</h3>
+        <ul>
+          <li><a href="#installation" class="active">Installation</a></li>
+          <li><a href="#quickstart">First Cluster</a></li>
+          <li><a href="#configuration">kiln.toml Reference</a></li>
+        </ul>
+        <h3 class="sidebar-title">API Compatibility</h3>
+        <ul>
+          <li><a href="#openai-api">OpenAI API</a></li>
+          <li><a href="#ollama-api">Ollama API</a></li>
+          <li><a href="#anthropic-api">Anthropic API</a></li>
+        </ul>
+        <h3 class="sidebar-title">Advanced</h3>
+        <ul>
+          <li><a href="#prefix-caching">Prefix Caching</a></li>
+          <li><a href="#performance">Performance Tuning</a></li>
+          <li><a href="#sdk">SDKs (Python/Node)</a></li>
+          <li><a href="#architecture">Architecture</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <section class="docs-content">
+      <div class="docs-hero">
+        <h1>EmberCloud Technical Documentation</h1>
+        <p>Deploy, scale, and manage local & edge AI compute clusters with enterprise-grade reliability.</p>
+      </div>
+
+      <section id="installation" class="docs-section">
+        <h2>Installation</h2>
+        <p>Install EmberCloud via npm, pip, or download the binary directly.</p>
+        
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-lang">Bash</span>
+            <button class="copy-btn" data-target="install-bash">Copy</button>
+          </div>
+          <pre id="install-bash"><code># Install via npm
+npm install -g @embercloud/kiln
+
+# Or download the binary (Linux/macOS)
+curl -fsSL https://get.embercloud.dev | bash</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-lang">Python</span>
+            <button class="copy-btn" data-target="install-py">Copy</button>
+          </div>
+          <pre id="install-py"><code>pip install embercloud-kiln</code></pre>
+        </div>
+      </section>
+
+      <section id="quickstart" class="docs-section">
+        <h2>Quickstart: Your First Cluster</h2>
+        <p>Create a configuration file and initialize your cluster in under 5 minutes.</p>
+
+        <div class="arch-callout">
+          <h4>💡 Architecture Note</h4>
+          <p>EmberCloud uses a <strong>leader-follower</strong> architecture. The leader node manages scheduling and state, while followers execute inference tasks. All nodes communicate via gRPC for low-latency orchestration.</p>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-lang">kiln.toml</span>
+            <button class="copy-btn" data-target="toml-example">Copy</button>
+          </div>
+          <pre id="toml-example"><code>[cluster]
+name = "ember-dev-01"
+region = "us-east-1"
+
+[network]
+api_port = 11435
+grpc_port = 50051
+
+[workers]
+max_concurrent = 8
+gpu_memory_limit = "32GB"
+
+[models]
+default = "llama3:70b"
+allowed = ["llama3:70b", "codellama:34b", "mistral:7b"]</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-lang">Bash</span>
+            <button class="copy-btn" data-target="init-cluster">Copy</button>
+          </div>
+          <pre id="init-cluster"><code># Initialize cluster with config
+kiln init --config kiln.toml
+
+# Start the cluster
+kiln start
+
+# Check cluster status
+kiln status</code></pre>
+        </div>
+      </section>
+
+      <section id="configuration" class="docs-section">
+        <h2>kiln.toml Reference</h2>
+        <p>Complete reference for all configuration options.</p>
+        
+        <table class="endpoint-table">
+          <thead>
+            <tr>
+              <th>Section</th>
+              <th>Key</th>
+              <th>Type</th>
+              <th>Default</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>[cluster]</code></td>
+              <td><code>name</code></td>
+              <td>string</td>
+              <td>"ember-default"</td>
+              <td>Unique identifier for the cluster</td>
+            </tr>
+            <tr>
+              <td><code>[cluster]</code></td>
+              <td><code>region</code></td>
+              <td>string</td>
+              <td>"us-east-1"</td>
+              <td>Geographic region for the cluster</td>
+            </tr>
+            <tr>
+              <td><code>[network]</code></td>
+              <td><code>api_port</code></td>
+              <td>integer</td>
+              <td>11435</td>
+              <td>Port for the OpenAI-compatible API</td>
+            </tr>
+            <tr>
+              <td><code>[network]</code></td>
+              <td><code>grpc_port</code></td>
+              <td>integer</td>
+              <td>50051</td>
+              <td>Port for internal gRPC communication</td>
+            </tr>
+            <tr>
+              <td><code>[workers]</code></td>
+              <td><code>max_concurrent</code></td>
+              <td>integer</td>
+              <td>4</td>
+              <td>Maximum concurrent inference requests per worker</td>
+            </tr>
+            <tr>
+              <td><code>[workers]</code></td>
+              <td><code>gpu_memory_limit</code></td>
+              <td>string</td>
+              <td>"24GB"</td>
+              <td>Maximum GPU memory per worker (supports GB/TB)</td>
+            </tr>
+            <tr>
+              <td><code>[models]</code></td>
+              <td><code>default</code></td>
+              <td>string</td>
+              <td>"llama3:8b"</td>
+              <td>Default model for unspecified requests</td>
+            </tr>
+            <tr>
+              <td><code>[models]</code></td>
+              <td><code>allowed</code></td>
+              <td>array</td>
+              <td>[]</td>
+              <td>List of allowed model identifiers</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="openai-api" class="docs-section">
+        <h2>OpenAI API Compatibility</h2>
+        <p>EmberCloud provides a 100% compatible OpenAI API endpoint. Replace your OpenAI base URL with your EmberCloud instance.</p>
+
+        <div class="arch-callout">
+          <h4>⚡ Performance Benefit</h4>
+          <p>By using EmberCloud, you get the same API interface but with <strong>5-10x faster inference</strong> on local hardware and <strong>zero data egress</strong> costs.</p>
+        </div>
+
+        <h3>Endpoints</h3>
+        <table class="endpoint-table">
+          <thead>
+            <tr>
+              <th>Method</th>
+              <th>Route</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>POST</code></td>
+              <td><code>/v1/chat/completions</code></td>
+              <td>Create a chat completion</td>
+            </tr>
+            <tr>
+              <td><code>POST</code></td>
+              <td><code>/v1/completions</code></td>
+              <td>Create a completion</td>
+            </tr>
+            <tr>
+              <td><code>GET</code></td>
+              <td><code>/v1/models</code></td>
+              <td>List available models</td>
+            </tr>
+            <tr>
+              <td><code>GET</code></td>
+              <td><code>/v1/models/{model}</code></td>
+              <td>Retrieve model details</td>
+            </tr>
+            <tr>
+              <td><code>POST</code></td>
+              <td><code>/v1/embeddings</code></td>
+              <td>Create embeddings</td>
+            </tr>
+            <tr>
+              <td><code>GET</code></td>
+              <td><code>/health</code></td>
+              <td>Cluster health check</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>Example: Chat Completions</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-lang">curl</span>
+            <button class="copy-btn" data-target="openai-curl">Copy</button>
+          </div>
+          <pre id="openai-curl"><code>curl http://localhost:11435/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "llama3:70b",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant."},
+      {"role": "user", "content": "Explain quantum computing in simple terms."}
+    ],
+    "temperature": 0.7,
+    "max_tokens": 500
+  }'</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-lang">Python</span>
+            <button class="copy-btn" data-target="openai-py">Copy</button>
+          </div>
+          <pre id="openai-py"><code>from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:11435/v1",
+    api_key="embercloud-local"
+)
+
+response = client.chat.completions.create(
+    model="llama3:70b",
+    messages=[
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "Explain quantum computing in simple terms."}
+    ],
+    temperature=0.7,
+    max_tokens=500
+)
+
+print(response.choices[0].message.content)</code></pre>
+        </div>
+      </section>
+
+      <section id="ollama-api" class="docs-section">
+        <h2>Ollama API Compatibility</h2>
+        <p>EmberCloud also supports the Ollama API format, making migration seamless for existing Ollama users.</p>
+
+        <h3>Key Differences from Ollama</h3>
+        <ul>
+                    <li><strong>Parallel Slots &amp; Unified KV:</strong> Serve 4+ concurrent agents simultaneously instead of queuing serially.</li>
+          <li><strong>NVMe Shared-Prefix Cache:</strong> Prefill long system prompts &amp; tool schemas once, restore in ~70ms across sessions.</li>
+          <li><strong>Hybrid SSM/DeltaNet Awareness:</strong> Accurate memory sizing for Qwen3.5 / Ornith models with <code>q8_0</code> KV cache.</li>
+        </ul>
+      </section>
+
+      <section id="anthropic-api" class="docs-section">
+        <h2>Anthropic Messages API</h2>
+        <p>Use Anthropic SDKs and Claude-compatible coding agents directly against <code>POST /v1/messages</code> with full streaming SSE and <code>tool_use</code> support.</p>
+        <div class="code-block">
+          <div class="code-header"><span class="code-lang">curl</span></div>
+          <pre><code>curl http://127.0.0.1:11435/v1/messages \
+  -H "Content-Type: application/json" \
+  -d '{"model":"ornith:35b","max_tokens":512,"messages":[{"role":"user","content":"Hello from Anthropic API!"}]}'</code></pre>
+        </div>
+      </section>
+
+      <section id="prefix-caching" class="docs-section">
+        <h2>Prefix Caching &amp; Performance Tuning</h2>
+        <p>Kiln automatically hashes conversation roots to pin multi-turn agents to dedicated slots (<code>99.7%</code> cache hit rate) and persists shared prefixes to <code>~/.cache/kiln/slots/</code>.</p>
+        <div class="arch-callout">
+          <h4>🔥 Measured on Apple M1 Max (ornith:35b)</h4>
+          <p>4-agent × 6-turn parallel swarm completed in <strong>9.66s</strong> vs Ollama's <strong>96.75s</strong> (<strong>10.01× speedup</strong>) with <strong>4.6 GB less RAM</strong>.</p>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>&copy; 2026 EmberCloud · Built autonomously by Kiln + ornith:35b.</p>
+    </div>
+  </footer>
+</body>
+</html>

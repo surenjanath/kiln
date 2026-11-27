@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="kilnOuter" x1="32" y1="6" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD166"/>
+      <stop offset="45%" stop-color="#FF6B2B"/>
+      <stop offset="100%" stop-color="#D62828"/>
+    </linearGradient>
+    <linearGradient id="kilnInner" x1="32" y1="22" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF3B0"/>
+      <stop offset="60%" stop-color="#FF9F1C"/>
+      <stop offset="100%" stop-color="#F77F00"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#14110F"/>
+  <path d="M33.5 7C33.5 7 45 16.5 47.5 27.5C49 34 46.5 39.5 46.5 39.5C48.5 36.5 49.5 33 49 29C53 33.5 54 41.5 51 47.5C47.5 54.5 40.5 58 32 58C22 58 14 50.5 13 40.5C12 31 18.5 23.5 21 19C21 23 23 26 25 27.5C23.5 19.5 27.5 11.5 33.5 7Z" fill="url(#kilnOuter)"/>
+  <path d="M32 24C32 24 39 30.5 40 38C41 44.5 37.5 51.5 32 52C26 52.5 22 47 22.5 40.5C23 35.5 26.5 32.5 27.5 30C27.5 32.5 29 34.5 30.5 35.5C29.5 31 30.5 27 32 24Z" fill="url(#kilnInner)"/>
+  <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
+</svg>

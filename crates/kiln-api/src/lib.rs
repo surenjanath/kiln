@@ -1,0 +1,727 @@
+//! kiln's HTTP layer:
+//! - Built-in Kiln Fire Web Chat Interface & Live Agent Dashboard (`/`, `/favicon.svg`)
+//! - OpenAI-compatible API (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`)
+//! - Anthropic-compatible API (`/v1/messages`)
+//! - Ollama-compatible API (`/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`, `/api/ps`, `/api/show`, `/api/version`)
+//! - kiln control, cache & live metrics (`/kiln/status`, `/kiln/models`, `/kiln/metrics`, `/kiln/cache`, `/kiln/stop`, `/kiln/warm`)
+
+pub mod agents_api;
+pub mod anthropic;
+pub mod ollama;
+pub mod think;
+pub mod version;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use kiln_core::config::home_dir;
+use kiln_core::{
+    gguf, prefetch, slot_cache, Agent, AgentStore, Model, Registry, Roots, Supervisor,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::RwLock;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_BODY: usize = 512 << 20; // agents send long prompts and base64 images
+const MAX_HISTORY: usize = 64;
+const UI_HTML: &str = include_str!("ui.html");
+const FIRE_SVG: &str = include_str!("fire.svg");
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestRecord {
+    pub ts: u64,
+    pub model: String,
+    pub path: String,
+    pub slot: i64,
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub completion_tokens: u64,
+    pub tps: f64,
+    pub wall_ms: u64,
+}
+
+pub struct AppState {
+    pub sup: Arc<Supervisor>,
+    pub roots: Roots,
+    pub registry: RwLock<Registry>,
+    pub agents: AgentStore,
+    pub client: reqwest::Client,
+    pub update_cache: version::UpdateCache,
+    history: Mutex<VecDeque<RequestRecord>>,
+    started: Instant,
+}
+
+impl AppState {
+    pub fn new(sup: Arc<Supervisor>, roots: Roots) -> Arc<AppState> {
+        let registry = Registry::scan(&roots);
+        let agents = AgentStore::new(AgentStore::default_path(&home_dir()));
+        let client = reqwest::Client::builder()
+            .no_proxy() // backends are on localhost; never route through HTTP(S)_PROXY
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .build()
+            .expect("http client");
+        Arc::new(AppState {
+            sup,
+            roots,
+            registry: RwLock::new(registry),
+            agents,
+            client,
+            update_cache: version::UpdateCache::default(),
+            history: Mutex::new(VecDeque::with_capacity(MAX_HISTORY)),
+            started: Instant::now(),
+        })
+    }
+
+    /// Resolve a model name, rescanning the stores once on a miss (models pulled while kiln runs).
+    pub async fn resolve(&self, name: &str) -> Option<Model> {
+        if let Some(m) = self.registry.read().await.resolve(name) {
+            return Some(m.clone());
+        }
+        let fresh = Registry::scan(&self.roots);
+        let found = fresh.resolve(name).cloned();
+        *self.registry.write().await = fresh;
+        found
+    }
+
+    pub async fn first_servable_model(&self) -> Option<Model> {
+        self.registry
+            .read()
+            .await
+            .models
+            .values()
+            .find(|m| m.servable())
+            .cloned()
+    }
+
+    pub async fn resolve_model_for_agent(&self, agent: &Agent) -> Option<Model> {
+        if !agent.model.trim().is_empty() {
+            if let Some(m) = self.resolve(&agent.model).await.filter(|m| m.servable()) {
+                return Some(m);
+            }
+        }
+        self.first_servable_model().await
+    }
+
+    /// Resolve either a `gem:<id>` / `agent:<id>` virtual model OR a normal GGUF model.
+    pub async fn resolve_with_agent(&self, name: &str) -> Option<(Model, Option<Agent>)> {
+        if name.starts_with("gem:") || name.starts_with("agent:") {
+            let agent = self.agents.get(name)?;
+            let model = self.resolve_model_for_agent(&agent).await?;
+            return Some((model, Some(agent)));
+        }
+        self.resolve(name).await.map(|m| (m, None))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_request(
+        &self,
+        model: &str,
+        path: &str,
+        slot: i64,
+        prompt_tokens: u64,
+        cached_tokens: u64,
+        completion_tokens: u64,
+        eval_ms: f64,
+        wall_ms: u64,
+    ) {
+        let tps = if eval_ms > 0.0 {
+            completion_tokens as f64 / (eval_ms / 1000.0)
+        } else if wall_ms > 0 {
+            completion_tokens as f64 / (wall_ms as f64 / 1000.0)
+        } else {
+            0.0
+        };
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut h = self.history.lock().unwrap();
+        if h.len() >= MAX_HISTORY {
+            h.pop_front();
+        }
+        h.push_back(RequestRecord {
+            ts,
+            model: model.to_string(),
+            path: path.to_string(),
+            slot,
+            prompt_tokens,
+            cached_tokens,
+            completion_tokens,
+            tps,
+            wall_ms,
+        });
+    }
+}
+
+async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
+    if req.method() == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                "GET, POST, DELETE, OPTIONS",
+            )
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+            .body(Body::empty())
+            .unwrap();
+    }
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("*"),
+    );
+    resp
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        // Built-in Kiln Fire Web Chat & Dashboard UI
+        .route("/", get(|| async { Html(UI_HTML) }))
+        .route("/favicon.svg", get(serve_fire_svg))
+        .route("/fire.svg", get(serve_fire_svg))
+        .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+        // OpenAI-compatible endpoints (R16)
+        .route("/v1/models", get(v1_models))
+        .route(
+            "/v1/chat/completions",
+            post(|s, h, b| proxy(s, h, b, "/v1/chat/completions")),
+        )
+        .route(
+            "/v1/completions",
+            post(|s, h, b| proxy(s, h, b, "/v1/completions")),
+        )
+        .route(
+            "/v1/embeddings",
+            post(|s, h, b| proxy(s, h, b, "/v1/embeddings")),
+        )
+        // Anthropic Messages API compatibility
+        .route("/v1/messages", post(anthropic::v1_messages))
+        // Ollama-compatible endpoints (R17)
+        .route(
+            "/api/version",
+            get(|| async { Json(json!({"version": VERSION})) }),
+        )
+        .route("/api/tags", get(ollama::api_tags))
+        .route("/api/ps", get(ollama::api_ps))
+        .route("/api/show", post(ollama::api_show))
+        .route("/api/chat", post(ollama::api_chat))
+        .route("/api/generate", post(ollama::api_generate))
+        .route("/api/embed", post(|s, j| ollama::api_embed(s, j, false)))
+        .route(
+            "/api/embeddings",
+            post(|s, j| ollama::api_embed(s, j, true)),
+        )
+        // kiln management, Gems (Custom Agents), version/updates, telemetry, config & disk prefix cache (R19)
+        .route("/kiln/status", get(kiln_status))
+        .route(
+            "/kiln/version",
+            get(|| async { Json(version::build_info_json()) }),
+        )
+        .route("/kiln/update-check", get(version::update_check))
+        .route("/kiln/models", get(kiln_models))
+        .route("/kiln/metrics", get(kiln_metrics))
+        .route("/kiln/cache", get(kiln_cache_list).delete(kiln_cache_clear))
+        .route("/kiln/stop", post(kiln_stop))
+        .route("/kiln/warm", post(kiln_warm))
+        .route(
+            "/kiln/agents",
+            get(agents_api::list_agents).post(agents_api::upsert_agent),
+        )
+        .route(
+            "/kiln/agents/enhance",
+            post(agents_api::enhance_instructions),
+        )
+        .route(
+            "/kiln/agents/{id}",
+            get(agents_api::get_agent).delete(agents_api::delete_agent),
+        )
+        .route("/kiln/agents/{id}/warm", post(agents_api::warm_agent))
+        .route("/kiln/tools/execute", post(agents_api::run_tool))
+        .route("/kiln/config", get(agents_api::get_config))
+        .route("/kiln/config/model", put(agents_api::update_model_config))
+        .route("/kiln/hf/search", get(agents_api::hf_search))
+        .layer(middleware::from_fn(cors_middleware))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(state)
+}
+
+async fn serve_fire_svg() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(FIRE_SVG))
+        .unwrap()
+}
+
+/// OpenAI-style error body.
+pub fn oai_error(status: StatusCode, kind: &str, msg: impl Into<String>) -> Response {
+    let msg = msg.into();
+    (
+        status,
+        Json(json!({"error": {"message": msg, "type": kind, "code": status.as_u16()}})),
+    )
+        .into_response()
+}
+
+/// Extract `(prompt_n, cache_n, eval_n, prompt_ms, eval_ms, draft_acc, draft_tot)` from a llama-server response/chunk.
+pub fn extract_timings(v: &Value) -> (u64, u64, u64, f64, f64, u64, u64) {
+    let t = v.get("timings");
+    let u = v.get("usage");
+    let cache_n = t
+        .and_then(|x| x.get("cache_n"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let prompt_n = t
+        .and_then(|x| x.get("prompt_n"))
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| {
+            u.and_then(|x| x.get("prompt_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .saturating_sub(cache_n)
+        });
+    let eval_n = t
+        .and_then(|x| x.get("predicted_n"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            u.and_then(|x| x.get("completion_tokens"))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
+    let prompt_ms = t
+        .and_then(|x| x.get("prompt_ms"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let eval_ms = t
+        .and_then(|x| x.get("predicted_ms"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let draft_acc = t
+        .and_then(|x| x.get("draft_n_accepted"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let draft_tot = t
+        .and_then(|x| x.get("draft_n"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    (
+        prompt_n, cache_n, eval_n, prompt_ms, eval_ms, draft_acc, draft_tot,
+    )
+}
+
+async fn v1_models(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let fresh = Registry::scan(&st.roots);
+    let mut data: Vec<Value> = fresh
+        .models
+        .values()
+        .filter(|m| m.servable())
+        .map(|m| {
+            let created = m
+                .modified
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            json!({"id": m.name, "object": "model", "created": created, "owned_by": "kiln"})
+        })
+        .collect();
+    // Expose Custom Gems as virtual OpenAI models (`gem:<id>`) so any external agent can call them!
+    for a in st.agents.list() {
+        data.push(json!({"id": format!("gem:{}", a.id), "object": "model", "created": a.updated_at, "owned_by": "kiln-gem"}));
+    }
+    *st.registry.write().await = fresh;
+    Json(json!({"object": "list", "data": data}))
+}
+
+async fn proxy(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+    path: &'static str,
+) -> Response {
+    let t0 = Instant::now();
+    let mut req: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return oai_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!("invalid JSON body: {e}"),
+            )
+        }
+    };
+    let Some(name) = req.get("model").and_then(Value::as_str).map(String::from) else {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing \"model\"",
+        );
+    };
+    let Some((model, resolved_agent)) = st.resolve_with_agent(&name).await else {
+        return oai_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("model '{name}' not found; see GET /v1/models"),
+        );
+    };
+    if let Some(agent) = &resolved_agent {
+        agents_api::apply_agent_to_openai_req(&mut req, agent, &model.name);
+    }
+    let stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let lease = match st.sup.acquire(&model).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!(model = %model.name, "{e:#}");
+            let status = if model.servable() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return oai_error(status, "server_error", format!("{e:#}"));
+        }
+    };
+    let load_ms = t0.elapsed().as_millis();
+
+    // For chat completions: apply thinking controls (R12) + prefix-aware slot pinning & disk KV cache (R10).
+    let mut slot_guard = None;
+    let outbound_bytes = if path == "/v1/chat/completions" {
+        if let Some(obj) = req.as_object_mut() {
+            think::apply_to_openai_body(obj, None);
+        }
+        let caller_pinned = req.get("id_slot").is_some();
+        if !caller_pinned {
+            if let Some(plan) = slot_cache::plan_from_chat(&req) {
+                let g = lease
+                    .router
+                    .prepare(&st.client, &lease.base_url(), &plan)
+                    .await;
+                if let Some(obj) = req.as_object_mut() {
+                    obj.insert("id_slot".into(), json!(g.id_slot));
+                    obj.entry("cache_prompt").or_insert(json!(true));
+                }
+                slot_guard = Some(g);
+            }
+        }
+        match serde_json::to_vec(&req) {
+            Ok(v) => Bytes::from(v),
+            Err(_) => body,
+        }
+    } else {
+        body
+    };
+
+    let mut upstream = st
+        .client
+        .post(format!("{}{path}", lease.base_url()))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(outbound_bytes);
+    if let Some(accept) = headers.get(header::ACCEPT) {
+        upstream = upstream.header(header::ACCEPT, accept);
+    }
+    let resp = match upstream.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(model = %model.name, "backend request failed: {e}");
+            return oai_error(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                format!("backend for {} failed: {e}", model.name),
+            );
+        }
+    };
+    let status = resp.status();
+    let mut out = Response::builder().status(status.as_u16());
+    for h in [header::CONTENT_TYPE, header::CACHE_CONTROL] {
+        if let Some(v) = resp.headers().get(&h) {
+            out = out.header(h, v.as_bytes());
+        }
+    }
+
+    let slot_id = slot_guard.as_ref().map(|g| g.id_slot as i64).unwrap_or(-1);
+
+    // Non-streaming: read body once to record exact timings/cache telemetry, then return untouched.
+    if !stream {
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                return oai_error(
+                    StatusCode::BAD_GATEWAY,
+                    "server_error",
+                    format!("backend read failed: {e}"),
+                )
+            }
+        };
+        if status.is_success() && path != "/v1/embeddings" {
+            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                let (pn, cn, en, _, ems, da, dt) = extract_timings(&v);
+                lease.router.telemetry.record(pn, cn, en, ems, da, dt);
+                st.record_request(
+                    &model.name,
+                    path,
+                    slot_id,
+                    pn,
+                    cn,
+                    en,
+                    ems,
+                    t0.elapsed().as_millis() as u64,
+                );
+                let tps = if ems > 0.0 {
+                    en as f64 / (ems / 1000.0)
+                } else {
+                    0.0
+                };
+                tracing::info!(
+                    target: "kiln::request",
+                    model = %model.name,
+                    path,
+                    slot = slot_id,
+                    status = status.as_u16(),
+                    load_ms,
+                    prompt = pn,
+                    cached = cn,
+                    gen = en,
+                    tps = format!("{tps:.1}"),
+                    draft = format!("{da}/{dt}"),
+                    "request"
+                );
+            }
+        }
+        drop(slot_guard);
+        drop(lease);
+        return out.body(Body::from(bytes)).unwrap_or_else(|e| {
+            oai_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                e.to_string(),
+            )
+        });
+    }
+
+    // Streaming: forward chunk by chunk immediately (N2, zero buffering), while keeping Lease & SlotGuard
+    // alive until stream end and capturing final timings when present.
+    tracing::info!(
+        target: "kiln::request",
+        model = %model.name,
+        path,
+        stream = true,
+        slot = slot_id,
+        status = status.as_u16(),
+        load_ms,
+        ttfb_ms = t0.elapsed().as_millis() as u64,
+        "request"
+    );
+    let model_name = model.name.clone();
+    let telemetry = lease.router.telemetry.clone();
+    let st_rec = st.clone();
+    let body_stream = resp.bytes_stream().map(move |chunk| {
+        let _held_lease = &lease;
+        let _held_slot = &slot_guard;
+        match chunk {
+            Ok(b) => {
+                // Lightweight check for final llama-server SSE timings event without buffering.
+                if b.windows(9).any(|w| w == b"\"timings\"") {
+                    for line in String::from_utf8_lossy(&b).lines() {
+                        if let Some(data) = line.trim().strip_prefix("data:").map(str::trim) {
+                            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                                if v.get("timings").is_some() {
+                                    let (pn, cn, en, _, ems, da, dt) = extract_timings(&v);
+                                    telemetry.record(pn, cn, en, ems, da, dt);
+                                    st_rec.record_request(
+                                        &model_name,
+                                        path,
+                                        slot_id,
+                                        pn,
+                                        cn,
+                                        en,
+                                        ems,
+                                        t0.elapsed().as_millis() as u64,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(b)
+            }
+            Err(e) => {
+                tracing::warn!(model = %model_name, "backend stream error: {e}");
+                Err(std::io::Error::other(e))
+            }
+        }
+    });
+    out.body(Body::from_stream(body_stream))
+        .unwrap_or_else(|e| {
+            oai_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                e.to_string(),
+            )
+        })
+}
+
+async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let backends = st.sup.status().await;
+    let reg = st.registry.read().await;
+    let servable = reg.models.values().filter(|m| m.servable()).count();
+    let rss_total: u64 = backends.iter().filter_map(|b| b.rss_bytes).sum();
+    Json(json!({
+        "version": VERSION,
+        "commit": version::COMMIT,
+        "built_at": version::built_at(),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "repo": version::REPO,
+        "releases_url": version::RELEASES_URL,
+        "uptime_secs": st.started.elapsed().as_secs(),
+        "llama_server": st.sup.llama,
+        "memory_budget_bytes": st.sup.budget(),
+        "memory_estimated_bytes": backends.iter().map(|b| b.profile.est_bytes).sum::<u64>(),
+        "memory_rss_bytes": rss_total,
+        "models_servable": servable,
+        "models_total": reg.models.len(),
+        "loaded": backends,
+        "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+    }))
+}
+
+async fn kiln_models(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let fresh = Registry::scan(&st.roots);
+    let loaded_names: HashSet<String> =
+        st.sup.status().await.into_iter().map(|b| b.model).collect();
+    let models: Vec<Value> = fresh
+        .models
+        .values()
+        .map(|m| {
+            let meta = m.path.as_deref().and_then(|p| gguf::read_metadata(p).ok());
+            json!({
+                "name": m.name,
+                "source": m.source,
+                "size": m.size,
+                "servable": m.servable(),
+                "loaded": loaded_names.contains(&m.name),
+                "unservable": m.unservable,
+                "arch": meta.as_ref().and_then(|g| g.architecture()),
+                "quant": meta.as_ref().and_then(|g| g.quantization_label()),
+                "context_length": meta.as_ref().and_then(|g| g.context_length()),
+                "supports_thinking": meta.as_ref().is_some_and(|g| g.supports_thinking()),
+            })
+        })
+        .collect();
+    *st.registry.write().await = fresh;
+    Json(json!({"models": models}))
+}
+
+async fn kiln_metrics(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let reqs: Vec<RequestRecord> = st.history.lock().unwrap().iter().cloned().collect();
+    Json(json!({"requests": reqs}))
+}
+
+async fn kiln_cache_list(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let root = st.sup.cache_dir().join("slots");
+    let files = slot_cache::list_disk_cache(&root);
+    let total_bytes: u64 = files.iter().map(|f| f.bytes).sum();
+    Json(json!({"files": files, "total_bytes": total_bytes}))
+}
+
+async fn kiln_cache_clear(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let root = st.sup.cache_dir().join("slots");
+    let (removed, bytes_freed) = slot_cache::clear_disk_cache(&root);
+    Json(json!({"removed": removed, "bytes_freed": bytes_freed}))
+}
+
+async fn kiln_stop(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
+    let Some(name) = req.get("model").and_then(Value::as_str) else {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing \"model\"",
+        );
+    };
+    let name = st
+        .resolve(name)
+        .await
+        .map(|m| m.name)
+        .unwrap_or_else(|| name.to_string());
+    let stopped = st.sup.stop(&name).await;
+    Json(json!({"model": name, "stopped": stopped})).into_response()
+}
+
+/// `POST /kiln/warm` — pre-warm model weights into OS page cache and (by default) start the backend.
+async fn kiln_warm(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
+    let Some(name) = req.get("model").and_then(Value::as_str) else {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing \"model\"",
+        );
+    };
+    let Some(model) = st.resolve(name).await else {
+        return oai_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("model '{name}' not found"),
+        );
+    };
+    if let Some(reason) = &model.unservable {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            format!("not servable: {reason}"),
+        );
+    }
+    let prefetch_os = req.get("prefetch").and_then(Value::as_bool).unwrap_or(true);
+    let load = req.get("load").and_then(Value::as_bool).unwrap_or(true);
+
+    let mut prefetch_ms = 0u64;
+    let mut prefetch_gbps = 0.0f64;
+    if prefetch_os {
+        if let Some(p) = model.path.clone() {
+            if let Ok(Ok(stats)) =
+                tokio::task::spawn_blocking(move || prefetch::warm_file(&p, 4)).await
+            {
+                prefetch_ms = stats.elapsed.as_millis() as u64;
+                prefetch_gbps = stats.gb_per_sec();
+            }
+        }
+    }
+    let mut load_ms = 0u64;
+    if load {
+        let t0 = Instant::now();
+        if let Err(e) = st.sup.acquire(&model).await {
+            return oai_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_error",
+                format!("{e:#}"),
+            );
+        }
+        load_ms = t0.elapsed().as_millis() as u64;
+    }
+    Json(json!({
+        "model": model.name,
+        "prefetched": prefetch_os,
+        "prefetch_ms": prefetch_ms,
+        "prefetch_gbps": prefetch_gbps,
+        "loaded": load,
+        "load_ms": load_ms,
+    }))
+    .into_response()
+}
