@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 /// Minimum character length for a shared prefix to be worth single-flight warming & disk caching.
-const MIN_SHARED_PREFIX_CHARS: usize = 1500;
+const MIN_SHARED_PREFIX_CHARS: usize = 600;
 /// Maximum cached prefix files kept on disk per model before LRU pruning.
 const MAX_DISK_PREFIX_FILES: usize = 16;
 

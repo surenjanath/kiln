@@ -627,6 +627,7 @@ async fn kiln_models(State(st): State<Arc<AppState>>) -> Json<Value> {
                 "quant": meta.as_ref().and_then(|g| g.quantization_label()),
                 "context_length": meta.as_ref().and_then(|g| g.context_length()),
                 "supports_thinking": meta.as_ref().is_some_and(|g| g.supports_thinking()),
+                "is_moe": meta.as_ref().is_some_and(|g| g.expert_count().unwrap_or(0) > 0),
             })
         })
         .collect();

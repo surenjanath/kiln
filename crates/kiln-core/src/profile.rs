@@ -86,6 +86,23 @@ pub fn choose(meta: &Metadata, model: &Model, ov: &ModelOverride, budget: u64) -
     let default_parallel = DEFAULT_PARALLEL;
     let mut parallel = ov.parallel.unwrap_or(default_parallel).max(1);
     let mut ctx = ov.ctx_per_slot.unwrap_or(default_ctx).max(256);
+    // Avoid over-allocating unified KV cache beyond a heavy dense model's native context window
+    // (e.g. a 14B 32K dense model doesn't benefit from a 64K KV pool and saves ~4 GB VRAM).
+    if !embedding
+        && !hybrid_ssm
+        && weights >= 6 * GIB
+        && model_ctx >= 32768
+        && ov.ctx_per_slot.is_none()
+        && (parallel as u64 * ctx as u64) > model_ctx as u64
+    {
+        let capped = (model_ctx / parallel).max(MIN_CTX_PER_SLOT);
+        if capped < ctx {
+            ctx = capped;
+            notes.push(format!(
+                "ctx/slot aligned to native {model_ctx} unified pool ({ctx}/slot)"
+            ));
+        }
+    }
     // Default to q8_0 KV cache for non-embedding models whose head dims divide 32: ~47% less KV
     // memory and lower bandwidth with negligible quality difference. Users can override in kiln.toml.
     let can_quant_kv = !embedding && meta.supports_quantized_kv();

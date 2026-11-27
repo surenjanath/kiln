@@ -24,12 +24,47 @@
   --ok: #34d399;
   --info: #38bdf8;
   --err: #f87171;
+  --code-bg: #090706;
+  --code-head: #171311;
   --radius: 12px;
+  --chat-fs: 14px;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
   --scrollbar-thumb: #5c4b40;
   --scrollbar-track: #14110f;
   accent-color: var(--fire-2);
+}
+:root[data-theme="indigo"] {
+  --bg: #090b14; --bg-elev: #101424; --bg-card: #161b30; --bg-hover: #202744;
+  --border: #252e4f; --border-hi: #3a4778; --text: #eef2ff; --text-dim: #a5b4fc; --text-muted: #7180ad;
+  --fire-1: #a78bfa; --fire-2: #6366f1; --fire-3: #4338ca;
+  --code-bg: #070911; --code-head: #12172a; --scrollbar-thumb: #3b4675; --scrollbar-track: #101424;
+}
+:root[data-theme="emerald"] {
+  --bg: #060d0a; --bg-elev: #0c1712; --bg-card: #11211a; --bg-hover: #193026;
+  --border: #1e3b2e; --border-hi: #2f5c48; --text: #ecfdf5; --text-dim: #9ad8be; --text-muted: #649680;
+  --fire-1: #6ee7b7; --fire-2: #10b981; --fire-3: #047857;
+  --code-bg: #050a08; --code-head: #0e1d16; --scrollbar-thumb: #2b5441; --scrollbar-track: #0c1712;
+}
+:root[data-theme="amber"] {
+  --bg: #100c07; --bg-elev: #19130b; --bg-card: #241b10; --bg-hover: #302415;
+  --border: #3d2e1b; --border-hi: #5c4529; --text: #fef3c7; --text-dim: #d6b685; --text-muted: #997d54;
+  --fire-1: #fde68a; --fire-2: #f59e0b; --fire-3: #b45309;
+  --code-bg: #0c0905; --code-head: #1d150c; --scrollbar-thumb: #634b2b; --scrollbar-track: #19130b;
+}
+:root[data-theme="nord"] {
+  --bg: #12161f; --bg-elev: #1a202c; --bg-card: #232b3a; --bg-hover: #2d374a;
+  --border: #323e54; --border-hi: #485978; --text: #eceff4; --text-dim: #b4c2d8; --text-muted: #7e8fa8;
+  --fire-1: #88c0d0; --fire-2: #5e81ac; --fire-3: #3b5998;
+  --code-bg: #0e1219; --code-head: #1b2230; --scrollbar-thumb: #4c5d7a; --scrollbar-track: #1a202c;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f3ee; --bg-elev: #ffffff; --bg-card: #fcfaf7; --bg-hover: #efe9df;
+  --border: #e3dad0; --border-hi: #cbbdae; --text: #1c1815; --text-dim: #574d44; --text-muted: #82766b;
+  --fire-1: #c2410c; --fire-2: #ea580c; --fire-3: #b91c1c;
+  --ok: #059669; --info: #0284c7; --err: #dc2626;
+  --code-bg: #f1ece4; --code-head: #e6dfd5; --scrollbar-thumb: #c4b5a5; --scrollbar-track: #f6f3ee;
 }
 * { box-sizing: border-box; }
 html, body {
@@ -172,19 +207,39 @@ select.input:focus, input.input:focus, textarea.input:focus { border-color: var(
 }
 .starter:hover { border-color: var(--fire-2); color: var(--text); }
 
-.msg { max-width: 860px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 5px; }
+.msg { max-width: 860px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 5px; font-size: var(--chat-fs); }
 .msg.user .bubble {
   align-self: flex-end; max-width: 84%;
-  background: linear-gradient(135deg, rgba(255,107,43,0.22), rgba(214,40,40,0.16));
-  border: 1px solid rgba(255,107,43,0.35); border-radius: 14px 14px 4px 14px;
-  padding: 10px 14px; white-space: pre-wrap;
+  background: color-mix(in srgb, var(--fire-2) 17%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--fire-2) 42%, transparent); border-radius: 16px 16px 4px 16px;
+  padding: 10px 15px; white-space: pre-wrap; box-shadow: 0 2px 10px rgba(0,0,0,0.08);
 }
 .msg.assistant .bubble {
   background: var(--bg-card); border: 1px solid var(--border);
-  border-radius: 14px 14px 14px 4px; padding: 14px 16px;
+  border-radius: 16px 16px 16px 4px; padding: 15px 18px; box-shadow: 0 2px 12px rgba(0,0,0,0.07);
 }
 .msg-role { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
 .msg.user .msg-role { justify-content: flex-end; }
+.preset-pill {
+  padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 500; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text-dim);
+}
+.preset-pill.active, .preset-pill:hover { border-color: var(--fire-2); color: var(--fire-1); background: color-mix(in srgb, var(--fire-2) 14%, transparent); }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.theme-card {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1.5px solid var(--border); background: var(--bg); cursor: pointer; text-align: left;
+  transition: border-color .15s, transform .12s;
+}
+.theme-card:hover { border-color: var(--border-hi); transform: translateY(-1px); }
+.theme-card.active { border-color: var(--fire-2); box-shadow: 0 0 0 1px var(--fire-2); }
+.swatch { width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.18); }
+.code-wrap { margin: 10px 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--border-hi); background: var(--code-bg); }
+.code-head {
+  display: flex; justify-content: space-between; align-items: center; padding: 5px 10px;
+  background: var(--code-head); border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--text-dim);
+}
+.code-wrap pre { margin: 0; padding: 12px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; color: var(--text); }
 .msg-hud { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--text-muted); }
 .hud-chip { background: var(--bg-elev); border: 1px solid var(--border); padding: 2px 7px; border-radius: 6px; }
 .hud-chip.fast { color: var(--fire-1); border-color: rgba(255,209,102,0.35); }
@@ -319,51 +374,45 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
 
 /* LIVE ANIMATED ARCHITECTURE DIAGRAM (Harnessmith-inspired schematic + moving packets) */
 .paper {
-  background: linear-gradient(180deg, rgba(28,23,20,0.96), rgba(18,14,12,0.98));
-  border: 1px solid var(--border-hi); border-radius: 14px; padding: 20px 24px 24px;
-  box-shadow: 0 10px 36px rgba(0,0,0,0.35);
+  background: var(--bg-card);
+  border: 1px solid var(--border-hi); border-radius: 14px; padding: 18px 20px;
+  box-shadow: 0 8px 28px rgba(0,0,0,0.18);
 }
-.paper-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 14px; }
-.paper-head h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+.paper-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 12px; }
+.paper-head h1 { margin: 0; font-size: 19px; letter-spacing: -0.02em; }
 .paper-head .sub { font-size: 12.5px; color: var(--text-dim); margin-top: 2px; }
 .livebar {
   display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;
   font: 12px var(--mono); color: var(--text-dim);
-  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 14px; margin-bottom: 14px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; margin-bottom: 12px;
 }
 .livebar b { color: var(--text); font-weight: 600; }
-.fig { overflow-x: auto; margin: 6px 0; background: #0d0a08; border: 1px solid var(--border); border-radius: 12px; padding: 10px; }
-.fig svg { display: block; width: 100%; min-width: 820px; height: auto; }
-.fig-cap { text-align: center; font-size: 12.5px; color: var(--text-dim); margin: 8px 0 16px; }
+.fig { overflow-x: auto; margin: 4px 0; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 8px; }
+.fig svg { display: block; width: 100%; min-width: 780px; height: auto; }
+.fig-cap { text-align: center; font-size: 12px; color: var(--text-dim); margin: 6px 0 4px; }
 .fig-cap b { color: var(--fire-1); font-weight: 600; }
-.fig svg .grp { fill: rgba(255,107,43,0.02); stroke: #55473d; stroke-width: 1.25; stroke-dasharray: 7 5; }
-.fig svg .bx { cursor: pointer; }
-.fig svg .bx rect, .fig svg .bx path.cyl { fill: #171310; stroke: #7d6b5e; stroke-width: 1.5; transition: stroke .2s, filter .2s; }
-.fig svg .bx:hover rect, .fig svg .bx:hover path.cyl { stroke: var(--fire-1); }
-.fig svg .bx.dash rect { stroke-dasharray: 5 4; fill: rgba(23,19,16,0.45); stroke: #4d4037; }
-.fig svg .bx.pinned rect { stroke: var(--ok); stroke-width: 1.9; fill: rgba(52,211,153,0.07); }
-.fig svg .bx.now rect, .fig svg .bx.live rect { stroke: var(--fire-2); stroke-width: 2.5; fill: rgba(255,107,43,0.12); animation: k-glow 1.15s ease-in-out infinite; }
+.fig svg .grp { fill: color-mix(in srgb, var(--fire-2) 3%, transparent); stroke: var(--border-hi); stroke-width: 1.25; stroke-dasharray: 6 4; }
+.fig svg .bx rect, .fig svg .bx path.cyl { fill: var(--bg-card); stroke: var(--border-hi); stroke-width: 1.5; transition: stroke .2s, filter .2s; }
+.fig svg .bx.dash rect { stroke-dasharray: 5 4; fill: var(--bg-elev); stroke: var(--border); }
+.fig svg .bx.pinned rect { stroke: var(--ok); stroke-width: 2; fill: color-mix(in srgb, var(--ok) 10%, var(--bg-card)); }
+.fig svg .bx.now rect, .fig svg .bx.live rect { stroke: var(--fire-2); stroke-width: 2.5; fill: color-mix(in srgb, var(--fire-2) 14%, var(--bg-card)); animation: k-glow 1.1s ease-in-out infinite; }
 .fig svg .bx.now .t1, .fig svg .bx.live .t1 { fill: var(--fire-1); }
-.fig svg .bx.flash-cache path.cyl, .fig svg .bx.flash-cache rect { stroke: var(--ok); stroke-width: 2.5; filter: drop-shadow(0 0 6px rgba(52,211,153,0.5)); }
-.fig svg .bx.flash-tool rect { stroke: var(--info); stroke-width: 2.5; filter: drop-shadow(0 0 6px rgba(56,189,248,0.5)); }
-.fig svg .bx.off rect { stroke: #352c26; }
-.fig svg .bx.off text { fill: #635950; }
-.fig svg .t1 { font: 600 10.5px var(--mono); fill: #f5f0eb; letter-spacing: .04em; }
-.fig svg .t2 { font: 9.2px var(--mono); fill: #a89d92; letter-spacing: .02em; }
-.fig svg .t3 { font: 700 9.5px var(--mono); fill: #8c7e73; letter-spacing: .08em; }
+.fig svg .bx.flash-cache path.cyl, .fig svg .bx.flash-cache rect { stroke: var(--ok); stroke-width: 2.5; }
+.fig svg .t1 { font: 600 10.5px var(--mono); fill: var(--text); letter-spacing: .03em; }
+.fig svg .t2 { font: 9.2px var(--mono); fill: var(--text-dim); letter-spacing: .02em; }
+.fig svg .t3 { font: 700 9.5px var(--mono); fill: var(--text-muted); letter-spacing: .08em; }
 .fig svg .tok { fill: var(--ok); } .fig svg .tacc { fill: var(--fire-1); } .fig svg .tinfo { fill: var(--info); }
-.fig svg .main { fill: none; stroke: #8f7b6d; stroke-width: 2.3; stroke-linejoin: round; }
-.fig svg .main.hot { stroke: var(--fire-2); stroke-dasharray: 7 5; animation: k-flow 0.85s linear infinite; }
-.fig svg .data { fill: none; stroke: #766558; stroke-width: 1.4; marker-end: url(#k-ah); }
-.fig svg .evt { fill: none; stroke: #6a5b50; stroke-width: 1.3; stroke-dasharray: 4 3; marker-end: url(#k-ah); }
-.fig svg .evt.hot { stroke: var(--ok); animation: k-flow 1.1s linear infinite; }
-.fig svg .ahp { fill: #9b8879; }
-.fig svg .num circle { fill: #1c1714; stroke: var(--fire-2); stroke-width: 1.4; }
-.fig svg .num text { font: 700 10.5px var(--mono); fill: var(--fire-1); text-anchor: middle; }
-.fig svg .pkt { fill: var(--fire-2); filter: drop-shadow(0 0 5px #ff6b2b); }
-.fig svg .pkt.cache { fill: var(--ok); filter: drop-shadow(0 0 5px #34d399); }
-.fig svg .pkt.tool { fill: var(--info); filter: drop-shadow(0 0 5px #38bdf8); }
-.fig svg .pkt.gpu { fill: var(--fire-1); filter: drop-shadow(0 0 5px #ffd166); }
+.fig svg .main { fill: none; stroke: var(--border-hi); stroke-width: 2.2; stroke-linejoin: round; }
+.fig svg .main.hot { stroke: var(--fire-2); stroke-dasharray: 7 5; animation: k-flow 0.8s linear infinite; }
+.fig svg .data { fill: none; stroke: var(--border-hi); stroke-width: 1.4; marker-end: url(#k-ah); }
+.fig svg .evt { fill: none; stroke: var(--border-hi); stroke-width: 1.3; stroke-dasharray: 4 3; marker-end: url(#k-ah); }
+.fig svg .evt.hot { stroke: var(--ok); animation: k-flow 1.0s linear infinite; }
+.fig svg .ahp { fill: var(--text-dim); }
+.fig svg .num circle { fill: var(--bg-card); stroke: var(--fire-2); stroke-width: 1.4; }
+.fig svg .num text { font: 700 10px var(--mono); fill: var(--fire-1); text-anchor: middle; }
+.fig svg .pkt { fill: var(--fire-2); }
+.fig svg .pkt.cache { fill: var(--ok); }
+.fig svg .pkt.synth { fill: var(--info); }
 @keyframes k-glow { 50% { stroke-opacity: .38; } }
 @keyframes k-flow { to { stroke-dashoffset: -12; } }
 @media (prefers-reduced-motion: reduce) {
@@ -424,21 +473,21 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln & Version Info">v0.2.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln & Version Info">v0.3.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
     <nav class="tabs" role="tablist">
       <button class="tab" role="tab" aria-selected="true" data-tab="chat">Chat</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="gems">Gems / Agents</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="arena">Arena</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="swarm">Swarm</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="arch">Architecture</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="arena">Arena</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="dash">Dashboard</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="about">About</button>
     </nav>
 
     <div class="top-right">
+      <button class="btn sm" id="btn-theme" title="Color Theme & Studio Settings">🎨 Theme</button>
       <button class="btn sm" id="btn-cmdk" title="Quick Switcher (Cmd+K)">⌘K</button>
       <span class="pill" id="hdr-status"><span class="dot live" id="hdr-dot"></span><span id="hdr-text">connecting…</span></span>
       <span class="pill" id="hdr-mem">— GB</span>
@@ -497,8 +546,13 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
             <div class="composer-opts">
               <div class="row wrap">
                 <label class="toggle"><input type="checkbox" id="opt-think"> Reasoning</label>
-                <label class="toggle">Temp <input class="input" id="opt-temp" type="number" step="0.1" min="0" max="2" value="0.3" style="width:58px;padding:2px 6px;font-size:12px"></label>
-                <label class="toggle">Max <input class="input" id="opt-max" type="number" step="128" min="64" max="16384" value="2048" style="width:72px;padding:2px 6px;font-size:12px"></label>
+                <div class="row" style="gap:4px">
+                  <button type="button" class="preset-pill" data-temp="0.1">Precise</button>
+                  <button type="button" class="preset-pill active" data-temp="0.4">Balanced</button>
+                  <button type="button" class="preset-pill" data-temp="0.85">Creative</button>
+                </div>
+                <label class="toggle">Temp <input class="input" id="opt-temp" type="number" step="0.1" min="0" max="2" value="0.4" style="width:54px;padding:2px 6px;font-size:12px"></label>
+                <label class="toggle">Max <input class="input" id="opt-max" type="number" step="128" min="64" max="16384" value="2048" style="width:68px;padding:2px 6px;font-size:12px"></label>
               </div>
               <span id="live-speed" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span>
             </div>
@@ -653,19 +707,76 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
     </div>
   </section>
 
-  <!-- TAB 4: SWARM LAB -->
+  <!-- TAB 4: UNIFIED ORCHESTRATOR SWARM STUDIO + LIVE DIAGRAM -->
   <section class="view" id="view-swarm">
     <div class="page scroller">
       <div class="page-inner">
-        <div class="card">
-          <h2><span>4-Agent Parallel Swarm Lab (Shared Prefix + Continuous Batching)</span><span id="swarm-stats" style="font-family:var(--mono);color:var(--fire-1)"></span></h2>
-          <div class="row wrap" style="margin-bottom:10px">
-            <select class="input" id="swarm-model" style="min-width:220px;font-family:var(--mono)"></select>
-            <button class="btn fire" id="btn-run-swarm">Launch 4 Parallel Agents</button>
+        <!-- Live Swarm Architecture Flow (Real steps only!) -->
+        <div class="paper">
+          <div class="paper-head">
+            <div>
+              <h1>Orchestrator Swarm Studio</h1>
+              <div class="sub">1 Orchestrator decomposes your task → prefills shared KV cache once → spawns up to 4 parallel workers → synthesizes one deliverable</div>
+            </div>
+            <div class="row wrap">
+              <span id="swarm-stats" style="font-family:var(--mono);font-size:12px;color:var(--fire-1)"></span>
+            </div>
           </div>
-          <textarea class="input" id="swarm-ctx" rows="4" style="width:100%;font-family:var(--mono);font-size:12px"></textarea>
+
+          <div class="livebar" id="swarm-livebar">
+            <span><span class="dot live"></span> IDLE — Ready for a task</span>
+          </div>
+
+          <div class="fig" id="swarm-diagram"></div>
+          <div class="fig-cap"><b>Live Swarm Flow.</b> Every box reflects actual execution: Orchestrator planning (fire), Shared KV Cache prefill/restore (emerald), Parallel GPU Workers 1–N (fire), and Final Synthesis (cyan).</div>
         </div>
+
+        <!-- Task Assignment & Orchestrator Settings -->
+        <div class="card">
+          <h2><span>Give the Swarm a Real Task</span><span id="swarm-model-hint" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono)"></span></h2>
+          <div class="row wrap" style="margin-bottom:10px;gap:10px">
+            <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:190px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:190px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Max Workers
+              <select class="input" id="swarm-max-workers" style="width:74px;font-family:var(--mono)">
+                <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
+              </select>
+            </label>
+            <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Final Answer</label>
+          </div>
+
+          <textarea class="input" id="swarm-task" rows="3" style="width:100%;font-size:13.5px" placeholder="Describe a real task for the Orchestrator to split across parallel workers (e.g. 'Design a complete SaaS billing system with DB schema, API endpoints, security checklist, and TypeScript SDK')…"></textarea>
+
+          <div class="row between wrap" style="margin-top:10px;gap:8px">
+            <div class="row wrap" id="swarm-examples" style="gap:6px"></div>
+            <div class="row">
+              <button class="btn danger" id="btn-stop-swarm" style="display:none">Stop Swarm</button>
+              <button class="btn fire" id="btn-run-swarm">▶ Run Orchestrator Swarm</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Orchestrator Plan Preview -->
+        <div class="card" id="swarm-plan-card" style="display:none">
+          <h2><span>Orchestrator Plan</span><span id="swarm-plan-meta" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span></h2>
+          <div id="swarm-plan-list" class="row wrap" style="gap:8px"></div>
+        </div>
+
+        <!-- Parallel Worker Outputs -->
         <div class="grid-2" id="swarm-grid"></div>
+
+        <!-- Final Synthesized Deliverable -->
+        <div class="card" id="swarm-final-card" style="display:none;border-color:var(--fire-2)">
+          <h2>
+            <span>✨ Final Synthesized Deliverable</span>
+            <div class="row">
+              <span id="swarm-final-meta" style="font-family:var(--mono);font-size:11.5px;color:var(--ok)"></span>
+              <button class="btn sm" id="btn-swarm-copy">Copy</button>
+              <button class="btn sm" id="btn-swarm-export">Export .md</button>
+            </div>
+          </h2>
+          <div id="swarm-final-out" class="md" style="max-height:540px;overflow:auto"></div>
+        </div>
       </div>
     </div>
   </section>
@@ -782,47 +893,7 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
     </div>
   </section>
 
-  <!-- TAB 6: LIVE ANIMATED ARCHITECTURE DIAGRAM (Harnessmith-style moving packets) -->
-  <section class="view" id="view-arch">
-    <div class="page scroller">
-      <div class="page-inner">
-        <div class="paper">
-          <div class="paper-head">
-            <div>
-              <h1>Kiln Live Engine Architecture</h1>
-              <div class="sub">Real-time dataflow diagram · Prefix-pinned SlotRouter · Persistent NVMe KV Cache · Parallel Metal Continuous Batching</div>
-            </div>
-            <div class="row wrap">
-              <button class="btn fire sm" id="btn-arch-pulse">⚡ Simulate Live Swarm</button>
-              <button class="btn sm" id="btn-arch-refresh">Refresh</button>
-            </div>
-          </div>
-
-          <div class="livebar" id="arch-livebar">
-            <span><span class="dot live"></span> Connecting to Kiln telemetry…</span>
-          </div>
-
-          <div class="fig" id="arch-fig1"></div>
-          <div class="fig-cap"><b>Figure 1.</b> Live Kiln System Layout — glowing packets move along active request paths (fire), NVMe KV prefix restores/saves (emerald), built-in tool calls (cyan), and Metal GPU decode (gold). Click any component to jump directly to it.</div>
-
-          <div class="fig" id="arch-fig2"></div>
-          <div class="fig-cap"><b>Figure 2.</b> 8-Stage Request &amp; Prefix-Cache Lifecycle — active inference stages illuminate in real time as tokens stream.</div>
-
-          <div class="card" style="margin-top:12px;background:var(--bg)">
-            <h2><span>Where It Reaches Now (Live Slots &amp; Recent Activity)</span></h2>
-            <div style="overflow:auto" class="scroller">
-              <table>
-                <thead><tr><th>Backend / Slot</th><th>State</th><th>Endpoint / Model</th><th>Cache Hit</th><th>Speed</th></tr></thead>
-                <tbody id="arch-where-body"><tr><td colspan="5" style="color:var(--text-muted)">Idle — send a Chat message, run Arena/Swarm, or click Simulate Live Swarm above.</td></tr></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- TAB 7: ABOUT KILN (PortalControl-style version, build, machine & files view) -->
+  <!-- TAB 6: ABOUT KILN (PortalControl-style version, build, machine & files view) -->
   <section class="view" id="view-about">
     <div class="page scroller">
       <div class="page-inner">
@@ -871,6 +942,37 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
     <button class="btn sm" onclick="document.getElementById('dlg-preview').close()">Close</button>
   </div>
   <iframe id="preview-iframe" sandbox="allow-scripts" style="width:100%;height:420px;border:1px solid var(--border);border-radius:10px;background:#fff"></iframe>
+</dialog>
+
+<!-- Color Theme & Studio Preferences Dialog -->
+<dialog id="dlg-theme">
+  <div class="row between" style="margin-bottom:14px">
+    <strong>🎨 Appearance &amp; Studio Settings</strong>
+    <button class="btn sm" onclick="document.getElementById('dlg-theme').close()">Close</button>
+  </div>
+  <div class="field" style="margin-bottom:14px">
+    <label>Color Theme</label>
+    <div class="theme-grid" id="theme-grid"></div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+    <div class="field">
+      <label>Chat Text Size</label>
+      <select class="input" id="pref-fontsize">
+        <option value="13px">Compact (13px)</option>
+        <option value="14px" selected>Default (14px)</option>
+        <option value="15.5px">Comfortable (15.5px)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Default Max Swarm Workers</label>
+      <select class="input" id="pref-swarm-max">
+        <option value="1">1 Worker</option>
+        <option value="2">2 Workers</option>
+        <option value="3">3 Workers</option>
+        <option value="4" selected>4 Workers (Max)</option>
+      </select>
+    </div>
+  </div>
 </dialog>
 
 <!-- Per-Model Performance Tuner Dialog (saves directly to kiln.toml!) -->
@@ -945,11 +1047,76 @@ function switchTab(name) {
   if (el) el.classList.add('active');
   if (name === 'dash') { refreshDashboard(); refreshDoctor(); }
   if (name === 'gems') renderGemsGallery();
-  if (name === 'arch') refreshArch();
+  if (name === 'swarm') renderSwarmDiagram();
   if (name === 'about') refreshAbout();
 }
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 $('#hdr-ver').onclick = () => switchTab('about');
+
+// Color Themes & Studio Preferences
+const THEMES = [
+  { id: 'fire', name: 'Obsidian Fire', desc: 'Warm dark & ember', sw: 'linear-gradient(135deg,#ffd166,#ff6b2b,#1c1714)', scheme: 'dark' },
+  { id: 'indigo', name: 'Midnight Indigo', desc: 'Deep navy & violet', sw: 'linear-gradient(135deg,#a78bfa,#6366f1,#090b14)', scheme: 'dark' },
+  { id: 'emerald', name: 'Emerald Terminal', desc: 'Carbon & matrix green', sw: 'linear-gradient(135deg,#6ee7b7,#10b981,#060d0a)', scheme: 'dark' },
+  { id: 'amber', name: 'Solar Amber', desc: 'Espresso & gold honey', sw: 'linear-gradient(135deg,#fde68a,#f59e0b,#100c07)', scheme: 'dark' },
+  { id: 'nord', name: 'Nord Frost', desc: 'Arctic slate & ice', sw: 'linear-gradient(135deg,#88c0d0,#5e81ac,#12161f)', scheme: 'dark' },
+  { id: 'light', name: 'Daylight Paper', desc: 'Crisp warm light mode', sw: 'linear-gradient(135deg,#ea580c,#f6f3ee,#ffffff)', scheme: 'light' },
+];
+let activeTheme = localStorage.getItem('kiln_theme') || 'fire';
+let chatFontSize = localStorage.getItem('kiln_chat_fs') || '14px';
+let defaultSwarmMax = Math.min(4, Math.max(1, parseInt(localStorage.getItem('kiln_swarm_max') || '4', 10) || 4));
+
+function applyTheme(id) {
+  const t = THEMES.find(x => x.id === id) || THEMES[0];
+  activeTheme = t.id;
+  if (t.id === 'fire') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', t.id);
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute('content', t.scheme === 'light' ? 'light dark' : 'dark light');
+  localStorage.setItem('kiln_theme', t.id);
+  renderThemeGrid();
+}
+function applyPreferences() {
+  document.documentElement.style.setProperty('--chat-fs', chatFontSize);
+  $('#pref-fontsize').value = chatFontSize;
+  $('#pref-swarm-max').value = String(defaultSwarmMax);
+  if ($('#swarm-max-workers')) $('#swarm-max-workers').value = String(defaultSwarmMax);
+}
+function renderThemeGrid() {
+  const grid = $('#theme-grid'); if (!grid) return;
+  grid.replaceChildren();
+  for (const t of THEMES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'theme-card' + (t.id === activeTheme ? ' active' : '');
+    const sw = document.createElement('span'); sw.className = 'swatch'; sw.style.background = t.sw;
+    const info = document.createElement('div');
+    const n = document.createElement('div'); n.style.cssText = 'font-weight:600;font-size:13px'; n.textContent = t.name;
+    const d = document.createElement('div'); d.style.cssText = 'font-size:11px;color:var(--text-muted)'; d.textContent = t.desc;
+    info.append(n, d); btn.append(sw, info);
+    btn.onclick = () => applyTheme(t.id);
+    grid.appendChild(btn);
+  }
+}
+$('#btn-theme').onclick = () => { renderThemeGrid(); applyPreferences(); $('#dlg-theme').showModal(); };
+$('#pref-fontsize').onchange = (e) => { chatFontSize = e.target.value; localStorage.setItem('kiln_chat_fs', chatFontSize); applyPreferences(); };
+$('#pref-swarm-max').onchange = (e) => {
+  defaultSwarmMax = Math.min(4, Math.max(1, parseInt(e.target.value, 10) || 4));
+  localStorage.setItem('kiln_swarm_max', String(defaultSwarmMax));
+  applyPreferences();
+  renderSwarmDiagram();
+};
+applyTheme(activeTheme);
+applyPreferences();
+
+// Sampling quick-presets in Chat composer
+document.querySelectorAll('.preset-pill').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.preset-pill').forEach(x => x.classList.remove('active'));
+    btn.classList.add('active');
+    $('#opt-temp').value = btn.dataset.temp;
+  };
+});
 
 // XSS-Safe Rich Markdown Renderer (zero raw innerHTML on untrusted model output)
 function renderMarkdownSafe(container, text) {
@@ -1166,7 +1333,20 @@ function renderMessages() {
       b.onclick = () => { $('#prompt-input').value = pr; sendMessage(); };
       grid.appendChild(b);
     }
-    hero.append(av, h1, p, grid); box.appendChild(hero);
+    hero.append(av, h1, p, grid);
+    if (!gem && allAgents.length) {
+      const gemBar = document.createElement('div');
+      gemBar.className = 'row wrap';
+      gemBar.style.cssText = 'justify-content:center;gap:6px;margin-top:16px';
+      for (const g of allAgents.slice(0, 6)) {
+        const gp = document.createElement('button'); gp.className = 'btn sm';
+        gp.textContent = `${g.avatar || '🔥'} ${g.name}`;
+        gp.onclick = () => startChatWithGem(g);
+        gemBar.appendChild(gp);
+      }
+      hero.appendChild(gemBar);
+    }
+    box.appendChild(hero);
     return;
   }
   chat.messages.forEach((m, idx) => box.appendChild(buildMsgEl(m, idx)));
@@ -1176,7 +1356,21 @@ function renderMessages() {
 function buildMsgEl(m, idx) {
   const wrap = document.createElement('div'); wrap.className = 'msg ' + m.role;
   const role = document.createElement('div'); role.className = 'msg-role';
-  role.textContent = m.role === 'user' ? 'You' : (m.sender || m.model || 'Kiln');
+  const roleLbl = document.createElement('span');
+  roleLbl.textContent = m.role === 'user' ? 'You' : (m.sender || m.model || 'Kiln');
+  role.appendChild(roleLbl);
+  if (m.role === 'user' && typeof idx === 'number') {
+    const ed = document.createElement('button'); ed.className = 'btn sm';
+    ed.style.cssText = 'padding:1px 7px;font-size:10.5px;text-transform:none;letter-spacing:0';
+    ed.textContent = 'Edit';
+    ed.onclick = () => {
+      const chat = currentChat();
+      $('#prompt-input').value = m.content || '';
+      chat.messages = chat.messages.slice(0, idx);
+      saveChats(); renderMessages(); $('#prompt-input').focus();
+    };
+    role.appendChild(ed);
+  }
   const bubble = document.createElement('div'); bubble.className = 'bubble';
 
   if (m.role === 'assistant') {
@@ -1232,7 +1426,7 @@ function buildMsgEl(m, idx) {
 // Core streaming call supporting optional built-in Gem tool calls
 async function streamCompletion({ model, messages, tools, temperature, max_tokens, think, signal, onUpdate }) {
   const t0 = performance.now();
-  let ttft = null, chunks = 0, content = '', thinking = '', timings = null;
+  let ttft = null, chunks = 0, content = '', thinking = '', timings = null, lastEmit = 0;
   let toolCallsMap = {};
 
   const body = { model, messages, stream: true, stream_options: { include_usage: true }, temperature, max_tokens, think };
@@ -1273,8 +1467,12 @@ async function streamCompletion({ model, messages, tools, temperature, max_token
             toolCallsMap[idx] = cur;
           }
         }
-        const sec = Math.max(0.05, (performance.now() - t0) / 1000);
-        onUpdate?.({ content, thinking, liveTps: chunks / sec });
+        const now = performance.now();
+        if (onUpdate && (now - lastEmit >= 90 || chunks <= 2)) {
+          lastEmit = now;
+          const sec = Math.max(0.05, (now - t0) / 1000);
+          onUpdate({ content, thinking, liveTps: chunks / sec });
+        }
       }
       if (ev.timings) timings = ev.timings;
     }
@@ -1746,16 +1944,29 @@ async function loadModels() {
   const r = await fetch(originUrl + '/kiln/models').then(x => x.json());
   allModels = r.models || [];
   const servable = allModels.filter(m => m.servable);
-  for (const selId of ['#model-select', '#g-model', '#swarm-model']) {
-    const sel = $(selId);
+  for (const selId of ['#model-select', '#g-model', '#swarm-orch-model']) {
+    const sel = $(selId); if (!sel) continue;
     const prev = sel.value || localStorage.getItem('kiln_model') || 'ornith:35b';
     sel.replaceChildren();
     for (const m of servable) {
-      const label = `${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${m.quant ? ' · ' + m.quant : ''})`;
+      const tag = m.is_moe ? ' · MoE Fast' : '';
+      const label = `${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
       sel.add(new Option(label, m.name, false, m.name === prev));
     }
     if (!sel.value && servable.length) sel.value = servable[0].name;
   }
+  const wSel = $('#swarm-worker-model');
+  if (wSel) {
+    const prevW = wSel.value || '';
+    wSel.replaceChildren();
+    wSel.add(new Option('Same as Orchestrator (Shared KV)', '', false, prevW === ''));
+    for (const m of servable) {
+      const tag = m.is_moe ? ' · MoE Fast' : (m.size < 4e9 ? ' · Fast' : '');
+      const label = `${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
+      wSel.add(new Option(label, m.name, false, m.name === prevW));
+    }
+  }
+  updateSwarmHint();
   updateModelMeta();
   populateArenaSelectors();
 }
@@ -1796,7 +2007,7 @@ async function refreshStatus() {
     const budget = (st.memory_budget_bytes || 1) / 1e9;
     $('#hdr-mem').textContent = `${rss.toFixed(1)} / ${budget.toFixed(0)} GB`;
     if ($('#view-dash').classList.contains('active')) renderDashboard(st);
-    if ($('#view-arch').classList.contains('active')) refreshArch(st);
+    if ($('#view-swarm').classList.contains('active') && (swarmState.phase === 'idle' || swarmState.phase === 'done')) renderSwarmLivebar();
   } catch {
     $('#hdr-dot').className = 'dot'; $('#hdr-text').textContent = 'offline';
   }
@@ -1984,44 +2195,403 @@ $('#hf-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#b
 $('#btn-refresh-dash').onclick = refreshDashboard;
 $('#btn-clear-cache').onclick = async () => { await fetch(originUrl + '/kiln/cache', { method: 'DELETE' }); refreshDashboard(); };
 
-// Swarm Lab
-$('#swarm-ctx').value = `Project: Kiln Local AI Engine (Rust, Apple Silicon Metal, llama.cpp 1.1.0)\n` + Array.from({length: 25}, (_, i) => `Module ${i+1}: metric_throughput_${i}=99.${i} tok/s, cache_hit=99.7%, slot_affinity=pinned`).join('\n');
-const swarmTasks = [
-  'Agent 1 (Architect): Summarize the top 3 systems bottlenecks solved here in 5 bullet points.',
-  'Agent 2 (Rust Dev): Write a 20-line Rust struct & method for LRU slot eviction.',
-  'Agent 3 (QA Engineer): List 5 edge-case integration tests for streaming tool calls.',
-  'Agent 4 (Perf Analyst): Calculate speedup when 4 agents share an 8k prefix.'
+// ============ ORCHESTRATOR SWARM STUDIO + LIVE ANIMATED DIAGRAM ============
+const SWARM_EXAMPLES = [
+  { label: '⚡ SaaS API & Rust Architecture', task: 'Design a fast local-first task queue service in Rust. Cover: (1) core architecture & data structures, (2) REST/WebSocket API contract, (3) failure recovery & retries, and (4) unit + load testing strategy.' },
+  { label: '📊 Database Comparison', task: 'Compare PostgreSQL, SQLite (WAL), DuckDB, and Redis for a local-first AI agent platform with telemetry, vector search, and real-time dashboards. Give concrete trade-offs and a final recommendation.' },
+  { label: '🚀 Product Launch Plan', task: 'Create a developer launch plan for an open-source local LLM server: positioning vs Ollama/LM Studio, viral GitHub README hooks, benchmark proof points, and a 7-day launch checklist.' },
+  { label: '🛡 Security & Perf Audit', task: 'Produce a complete production readiness guide for running local AI agents with tool execution: sandboxing, prompt injection defense, memory budgeting, and latency optimization.' },
 ];
-(function initSwarm() {
+
+let swarmState = {
+  phase: 'idle', // idle | planning | caching | working | synthesizing | done | error
+  orchModel: '',
+  workerModel: '',
+  maxWorkers: defaultSwarmMax,
+  workers: [], // [{ id, role, task, status: idle|running|done|error, tps, cachePct, evalN }]
+  totalTok: 0,
+  avgCachePct: 0,
+  aggTps: 0,
+  wallSec: 0,
+  finalMd: '',
+};
+let swarmAbort = null;
+
+function escXml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function svgBox(x, y, w, h, l1, l2, cls = '', l2cls = 't2') {
+  return `<g class="bx ${cls}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5"/><text class="t1" x="${x + w / 2}" y="${y + h / 2 - (l2 ? 3 : -4)}" text-anchor="middle">${escXml(l1)}</text>${l2 ? `<text class="${l2cls}" x="${x + w / 2}" y="${y + h / 2 + 11}" text-anchor="middle">${escXml(l2)}</text>` : ''}</g>`;
+}
+function svgNum(x, y, n) {
+  return `<g class="num"><circle cx="${x}" cy="${y}" r="8.5"/><text x="${x}" y="${y + 3.5}">${n}</text></g>`;
+}
+const KILN_SVG_DEFS = `<defs><marker id="k-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path class="ahp" d="M0,0 L10,5 L0,10 z"/></marker></defs>`;
+
+function updateSwarmHint() {
+  const orch = $('#swarm-orch-model')?.value || '';
+  const wk = $('#swarm-worker-model')?.value || orch;
+  const m = allModels.find(x => x.name === wk);
+  const el = $('#swarm-model-hint');
+  if (!el || !m) return;
+  if (m.is_moe || m.size < 4.5e9) {
+    el.textContent = `⚡ ${m.name} scales fast to 4 parallel workers`;
+    el.style.color = 'var(--ok)';
+  } else if (m.size >= 8e9) {
+    el.textContent = `💡 ${m.name} is dense (${(m.size/1e9).toFixed(1)} GB): try 2–3 workers or pair a fast MoE/3B Worker model for 3× faster swarms`;
+    el.style.color = 'var(--fire-1)';
+  } else {
+    el.textContent = `${m.name} · shared KV prefix enabled`;
+    el.style.color = 'var(--text-muted)';
+  }
+}
+$('#swarm-orch-model').onchange = () => { updateSwarmHint(); renderSwarmDiagram(); };
+$('#swarm-worker-model').onchange = () => { updateSwarmHint(); renderSwarmDiagram(); };
+$('#swarm-max-workers').onchange = (e) => {
+  defaultSwarmMax = Math.min(4, Math.max(1, parseInt(e.target.value, 10) || 4));
+  localStorage.setItem('kiln_swarm_max', String(defaultSwarmMax));
+  swarmState.maxWorkers = defaultSwarmMax;
+  renderSwarmDiagram();
+};
+
+// Example task chips
+(function initSwarmExamples() {
+  const wrap = $('#swarm-examples'); if (!wrap) return;
+  wrap.replaceChildren();
+  for (const ex of SWARM_EXAMPLES) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm'; b.textContent = ex.label;
+    b.onclick = () => { $('#swarm-task').value = ex.task; };
+    wrap.appendChild(b);
+  }
+  $('#swarm-task').value = SWARM_EXAMPLES[0].task;
+})();
+
+function renderSwarmLivebar() {
+  const maxW = Math.min(4, Math.max(1, parseInt($('#swarm-max-workers')?.value || defaultSwarmMax, 10) || 4));
+  const ph = swarmState.phase;
+  const workers = swarmState.workers.length ? swarmState.workers : Array.from({ length: maxW }, (_, i) => ({
+    id: i, role: `Worker ${i + 1}`, status: 'idle', tps: 0, cachePct: null, evalN: 0
+  }));
+  const n = workers.length;
+  const lb = $('#swarm-livebar'); if (!lb) return;
+  lb.replaceChildren();
+  const stSp = document.createElement('span');
+  const dot = document.createElement('span');
+  const isHot = ph === 'planning' || ph === 'caching' || ph === 'working' || ph === 'synthesizing';
+  dot.className = 'dot ' + (isHot ? 'hot' : 'live');
+  dot.style.cssText = 'display:inline-block;margin-right:6px';
+  const phaseLabel = {
+    idle: 'IDLE — READY FOR TASK',
+    planning: 'PHASE 1 · ORCHESTRATOR PLANNING',
+    caching: 'PHASE 2 · WARMING SHARED KV CACHE',
+    working: `PHASE 3 · ${workers.filter(w => w.status === 'running').length}/${n} WORKERS STREAMING`,
+    synthesizing: 'PHASE 4 · SYNTHESIZING DELIVERABLE',
+    done: 'SWARM COMPLETE',
+    error: 'STOPPED / ERROR',
+  }[ph] || ph.toUpperCase();
+  stSp.append(dot, document.createTextNode(phaseLabel));
+  const mk = (k, v) => { const s = document.createElement('span'); s.textContent = k + ' '; const b = document.createElement('b'); b.textContent = v; s.appendChild(b); return s; };
+  lb.append(
+    stSp,
+    mk('WORKERS', `${n} max`),
+    mk('KV CACHE', `${swarmState.avgCachePct.toFixed(0)}%`),
+    mk('SPEED', `${swarmState.aggTps.toFixed(1)} tok/s`),
+    mk('TOKENS', String(swarmState.totalTok)),
+    mk('WALL', swarmState.wallSec ? `${swarmState.wallSec.toFixed(1)}s` : '—'),
+  );
+}
+
+function renderSwarmDiagram() {
+  renderSwarmLivebar();
+  const container = $('#swarm-diagram'); if (!container) return;
+  const maxW = Math.min(4, Math.max(1, parseInt($('#swarm-max-workers')?.value || defaultSwarmMax, 10) || 4));
+  const orchName = ($('#swarm-orch-model')?.value || 'ornith:35b').slice(0, 18);
+  const workName = ($('#swarm-worker-model')?.value || orchName).slice(0, 18);
+  const ph = swarmState.phase;
+  const workers = swarmState.workers.length ? swarmState.workers : Array.from({ length: maxW }, (_, i) => ({
+    id: i, role: `Worker ${i + 1}`, status: 'idle', tps: 0, cachePct: null, evalN: 0
+  }));
+  const n = workers.length;
+
+  // Clean, honest SVG: Task -> Orchestrator -> Shared KV Cache -> N Parallel Workers -> Synthesizer
+  const wH = 48, wGap = 12;
+  const totalH = Math.max(255, n * (wH + wGap) + 64);
+  const midY = Math.round(totalH / 2);
+  const startY = Math.round((totalH - (n * wH + (n - 1) * wGap)) / 2);
+
+  let o = `<svg viewBox="0 0 1080 ${totalH}" role="img" aria-label="Live Kiln Orchestrator Swarm Flow">${KILN_SVG_DEFS}`;
+
+  // Step 1: Task
+  o += svgNum(75, midY - 40, 1);
+  o += svgBox(14, midY - 26, 122, 52, 'YOUR TASK', 'GOAL + CONSTRAINTS', ph !== 'idle' ? 'pinned' : '', 't2');
+
+  // Wire 1 -> 2
+  const w1Hot = ph === 'planning';
+  o += `<path class="main ${w1Hot ? 'hot' : ''}" id="sw-p1" d="M136,${midY} H182"/>`;
+  if (w1Hot) o += `<circle r="4.5" class="pkt"><animateMotion dur="0.7s" repeatCount="indefinite"><mpath href="#sw-p1"/></animateMotion></circle>`;
+
+  // Step 2: Orchestrator
+  o += svgNum(256, midY - 44, 2);
+  const orchCls = ph === 'planning' ? 'now' : (['caching', 'working', 'synthesizing', 'done'].includes(ph) ? 'pinned' : '');
+  o += svgBox(184, midY - 30, 144, 60, 'ORCHESTRATOR', orchName, orchCls, 't2 tacc');
+
+  // Wire 2 -> 3
+  const w2Hot = ph === 'caching' || ph === 'working';
+  o += `<path class="main ${w2Hot ? 'hot' : ''}" id="sw-p2" d="M328,${midY} H376"/>`;
+  if (w2Hot) o += `<circle r="4.5" class="pkt cache"><animateMotion dur="0.75s" repeatCount="indefinite"><mpath href="#sw-p2"/></animateMotion></circle>`;
+
+  // Step 3: Shared Prefix KV Cache Cylinder
+  o += svgNum(438, midY - 46, 3);
+  const kvCls = (ph === 'caching' || ph === 'working') ? 'flash-cache' : (ph === 'done' ? 'pinned' : '');
+  o += `<g class="bx ${kvCls}"><path class="cyl" d="M378,${midY - 22} a60,9 0 0 0 120,0 a60,9 0 0 0 -120,0 v44 a60,9 0 0 0 120,0 v-44"/><text class="t1" x="438" y="${midY + 2}" text-anchor="middle">SHARED KV</text><text class="t2 tok" x="438" y="${midY + 15}" text-anchor="middle">${swarmState.avgCachePct > 0 ? swarmState.avgCachePct.toFixed(0) + '% HIT' : 'PREFILL ONCE'}</text></g>`;
+
+  // Step 4: Parallel Worker Slots (exact N = 1..4)
+  o += `<rect class="grp" x="540" y="${startY - 22}" width="290" height="${n * wH + (n - 1) * wGap + 34}" rx="8"/>`;
+  o += `<text class="t3" x="552" y="${startY - 8}">PARALLEL WORKERS (${n} MAX · ${escXml(workName)})</text>`;
+  o += svgNum(814, startY - 8, 4);
+
+  const synthEnabled = $('#swarm-synth')?.checked !== false;
+  for (let i = 0; i < n; i++) {
+    const w = workers[i];
+    const wy = startY + i * (wH + wGap);
+    const wcy = wy + wH / 2;
+    const isRun = w.status === 'running';
+    const isDone = w.status === 'done';
+    const cls = isRun ? 'now' : isDone ? 'pinned' : 'dash';
+    const sub = isRun ? `${w.tps > 0 ? w.tps.toFixed(1) + ' t/s · ' : ''}STREAMING`
+      : isDone ? `${w.evalN} tok · ${w.tps.toFixed(1)} t/s${w.cachePct != null ? ' · ' + w.cachePct.toFixed(0) + '% KV' : ''}`
+      : 'READY SLOT';
+    o += `<path class="main ${isRun ? 'hot' : ''}" id="sw-w-in-${i}" d="M498,${midY} H520 V${wcy} H552"/>`;
+    if (isRun) {
+      o += `<circle r="4.5" class="pkt"><animateMotion dur="${(0.95 + i * 0.14).toFixed(2)}s" repeatCount="indefinite"><mpath href="#sw-w-in-${i}"/></animateMotion></circle>`;
+    }
+    const roleLbl = w.role.length > 22 ? w.role.slice(0, 21) + '…' : w.role;
+    o += svgBox(552, wy, 266, wH, roleLbl, sub, cls, isRun ? 't2 tacc' : isDone ? 't2 tok' : 't2');
+    // Outgoing wire to Synthesizer
+    const outHot = ph === 'synthesizing' && isDone;
+    o += `<path class="evt ${outHot ? 'hot' : ''}" id="sw-w-out-${i}" d="M818,${wcy} H864 V${midY} H896"/>`;
+    if (outHot) {
+      o += `<circle r="4" class="pkt synth"><animateMotion dur="${(0.85 + i * 0.12).toFixed(2)}s" repeatCount="indefinite"><mpath href="#sw-w-out-${i}"/></animateMotion></circle>`;
+    }
+  }
+
+  // Step 5: Synthesizer / Deliverable
+  o += svgNum(982, midY - 44, 5);
+  const synCls = ph === 'synthesizing' ? 'now' : ph === 'done' ? 'pinned' : (!synthEnabled ? 'dash' : '');
+  o += svgBox(898, midY - 30, 168, 60, synthEnabled ? 'SYNTHESIZER' : 'WORKER OUTPUTS', ph === 'synthesizing' ? 'MERGING RESULTS…' : ph === 'done' ? 'DELIVERABLE READY' : (synthEnabled ? 'FINAL ANSWER' : 'DIRECT MODE'), synCls, ph === 'done' ? 't2 tok' : 't2 tinfo');
+
+  o += `</svg>`;
+  container.innerHTML = o;
+}
+
+function parseOrchestratorPlan(raw, task, maxW) {
+  // Try clean JSON array extraction first
+  try {
+    const m = raw.match(/\[[\s\S]*\]/);
+    if (m) {
+      const arr = JSON.parse(m[0]);
+      if (Array.isArray(arr) && arr.length) {
+        return arr.slice(0, maxW).map((item, idx) => ({
+          id: idx,
+          role: String(item.role || item.title || `Specialist ${idx + 1}`).slice(0, 40),
+          subtask: String(item.subtask || item.task || item.instructions || task),
+        }));
+      }
+    }
+  } catch { /* fall through to resilient line parser */ }
+  const defaultRoles = [
+    ['Architect', `Design the core architecture and technical approach for: ${task}`],
+    ['Implementation Engineer', `Provide concrete implementation details, interfaces, or code for: ${task}`],
+    ['Reliability & Security Analyst', `Identify key edge cases, security risks, and performance optimizations for: ${task}`],
+    ['Strategy & Verification Lead', `Define testing, rollout steps, trade-offs, and concrete recommendations for: ${task}`],
+  ];
+  return defaultRoles.slice(0, maxW).map(([role, subtask], idx) => ({ id: idx, role, subtask }));
+}
+
+function renderSwarmWorkerCards() {
   const g = $('#swarm-grid'); g.replaceChildren();
-  swarmTasks.forEach((t, i) => {
+  for (const w of swarmState.workers) {
     const card = document.createElement('div'); card.className = 'card';
     const h = document.createElement('h2');
-    const s1 = document.createElement('span'); s1.textContent = t.split(':')[0];
-    const s2 = document.createElement('span'); s2.id = 'sw-meta-' + i; s2.style.fontFamily = 'var(--mono)'; s2.style.color = 'var(--fire-1)';
+    const s1 = document.createElement('span'); s1.textContent = `Worker ${w.id + 1} · ${w.role}`;
+    const s2 = document.createElement('span'); s2.id = 'sw-meta-' + w.id; s2.style.cssText = 'font-family:var(--mono);font-size:11.5px;color:var(--fire-1)';
+    s2.textContent = w.status === 'idle' ? 'waiting…' : w.status;
     h.append(s1, s2);
-    const out = document.createElement('div'); out.className = 'swarm-out scroller'; out.id = 'sw-out-' + i; out.textContent = 'Idle — click Launch 4 Parallel Agents above.';
-    card.append(h, out); g.appendChild(card);
-  });
-})();
-$('#btn-run-swarm').onclick = async () => {
-  const model = $('#swarm-model').value; if (!model) return;
-  const btn = $('#btn-run-swarm'); btn.disabled = true; btn.textContent = 'Running 4 Agents…';
-  const shared = $('#swarm-ctx').value; const t0 = performance.now(); let totalTok = 0;
-  const runOne = async (i) => {
-    const out = $('#sw-out-' + i), meta = $('#sw-meta-' + i);
-    out.textContent = ''; meta.textContent = 'streaming…';
-    const res = await streamCompletion({
-      model, temperature: 0.2, max_tokens: 220, think: false,
-      messages: [{ role: 'system', content: 'You are a concise specialist AI agent.' }, { role: 'user', content: shared + '\n' + swarmTasks[i] }],
-      onUpdate: ({ content }) => { out.textContent = content; out.scrollTop = out.scrollHeight; }
-    });
-    totalTok += res.hud.eval_n;
-    meta.textContent = `${res.hud.eval_n} tok · ${res.hud.tps.toFixed(1)} t/s · cache ${(res.hud.cache_pct ?? 0).toFixed(0)}%`;
-    $('#swarm-stats').textContent = `${totalTok} tok in ${((performance.now() - t0)/1000).toFixed(1)}s (${(totalTok / Math.max(0.1, (performance.now() - t0)/1000)).toFixed(1)} tok/s total)`;
-  };
-  try { await Promise.all([0, 1, 2, 3].map(runOne)); } finally { btn.disabled = false; btn.textContent = 'Launch 4 Parallel Agents'; refreshStatus(); }
+    const sub = document.createElement('div');
+    sub.style.cssText = 'font-size:12px;color:var(--text-muted);margin:-4px 0 8px';
+    sub.textContent = w.subtask || '';
+    const out = document.createElement('div'); out.className = 'swarm-out scroller md'; out.id = 'sw-out-' + w.id;
+    out.textContent = 'Waiting for Orchestrator…';
+    card.append(h, sub, out); g.appendChild(card);
+  }
+}
+
+$('#btn-stop-swarm').onclick = () => { if (swarmAbort) swarmAbort.abort(); };
+$('#btn-swarm-copy').onclick = () => {
+  navigator.clipboard.writeText(swarmState.finalMd || '');
+  $('#btn-swarm-copy').textContent = 'Copied!';
+  setTimeout(() => $('#btn-swarm-copy').textContent = 'Copy', 1200);
 };
+$('#btn-swarm-export').onclick = () => {
+  const blob = new Blob([swarmState.finalMd || ''], { type: 'text/markdown' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'kiln-swarm-deliverable.md'; a.click();
+};
+
+$('#btn-run-swarm').onclick = async () => {
+  const task = ($('#swarm-task').value || '').trim();
+  const orchModel = $('#swarm-orch-model').value;
+  if (!task || !orchModel) return;
+  const workerModel = $('#swarm-worker-model').value || orchModel;
+  const maxW = Math.min(4, Math.max(1, parseInt($('#swarm-max-workers').value, 10) || 4));
+  const doSynth = $('#swarm-synth').checked;
+
+  swarmAbort = new AbortController();
+  const btn = $('#btn-run-swarm'), stopBtn = $('#btn-stop-swarm');
+  btn.disabled = true; btn.textContent = 'Swarm Running…'; stopBtn.style.display = 'inline-flex';
+  $('#swarm-plan-card').style.display = 'none';
+  $('#swarm-final-card').style.display = 'none';
+
+  const tStart = performance.now();
+  swarmState = { phase: 'planning', orchModel, workerModel, maxWorkers: maxW, workers: [], totalTok: 0, avgCachePct: 0, aggTps: 0, wallSec: 0, finalMd: '' };
+  renderSwarmDiagram();
+
+  try {
+    // PHASE 1: Orchestrator decomposes task into 1..maxW specialist subtasks
+    const planPrompt = `You are a lead AI Orchestrator. Decompose the user's task into exactly ${maxW} distinct, non-overlapping specialist worker subtasks that can execute in parallel.\nReturn ONLY a JSON array of ${maxW} objects with keys "role" (2-4 words) and "subtask" (1-2 clear sentences). No prose outside JSON.\n\nUser Task:\n${task}`;
+    const planRes = await streamCompletion({
+      model: orchModel, temperature: 0.2, max_tokens: 450, think: false, signal: swarmAbort.signal,
+      messages: [{ role: 'system', content: 'You are a concise Orchestrator that outputs valid JSON arrays only.' }, { role: 'user', content: planPrompt }],
+    });
+    swarmState.totalTok += planRes.hud.eval_n;
+    const plan = parseOrchestratorPlan(planRes.content, task, maxW);
+
+    // Show Orchestrator Plan strip
+    $('#swarm-plan-card').style.display = 'block';
+    $('#swarm-plan-meta').textContent = `${plan.length} workers planned in ${((performance.now() - tStart) / 1000).toFixed(1)}s (${planRes.hud.tps.toFixed(1)} tok/s)`;
+    const pl = $('#swarm-plan-list'); pl.replaceChildren();
+    for (const p of plan) {
+      const chip = document.createElement('div');
+      chip.style.cssText = 'padding:6px 10px;border-radius:8px;border:1px solid var(--border-hi);background:var(--bg);font-size:12px;flex:1 1 210px';
+      const b = document.createElement('strong'); b.style.color = 'var(--fire-1)'; b.textContent = `W${p.id + 1} · ${p.role}`;
+      const d = document.createElement('div'); d.style.cssText = 'color:var(--text-dim);margin-top:2px'; d.textContent = p.subtask;
+      chip.append(b, d); pl.appendChild(chip);
+    }
+
+    // PHASE 2: Shared system brief (>= 600 chars so SlotRouter single-flight prefills ONCE and caches to NVMe!)
+    swarmState.phase = 'caching';
+    swarmState.workers = plan.map(p => ({ id: p.id, role: p.role, subtask: p.subtask, status: 'running', tps: 0, cachePct: null, evalN: 0, output: '' }));
+    renderSwarmWorkerCards();
+    renderSwarmDiagram();
+
+    const sharedSystemBrief = [
+      '=== KILN SWARM SHARED MISSION BRIEF ===',
+      `Primary Objective: ${task}`,
+      '',
+      'Orchestrator Work Breakdown across Parallel Specialist Workers:',
+      ...plan.map(p => `- Worker ${p.id + 1} (${p.role}): ${p.subtask}`),
+      '',
+      'Execution Rules for All Workers:',
+      '1. Stay strictly focused on your assigned specialist scope without duplicating other workers.',
+      '2. Be concrete, structured, and actionable (use bullet points, schemas, or concise code where helpful).',
+      '3. Keep your response sharp and high-signal (around 180-280 words) so the Synthesizer can merge all workers cleanly.',
+      '4. Never invent placeholders or filler; deliver directly usable technical output.',
+    ].join('\n');
+
+    // Pre-warm worker model if different from orchestrator
+    if (workerModel !== orchModel) {
+      await fetch(originUrl + '/kiln/warm', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: workerModel, prefetch: false, load: true }),
+        signal: swarmAbort.signal,
+      });
+    }
+
+    // PHASE 3: Fan-out Workers 1..N in parallel
+    swarmState.phase = 'working';
+    renderSwarmDiagram();
+    const tWork = performance.now();
+    let lastDiagramTick = 0;
+
+    const runWorker = async (w) => {
+      const outEl = $('#sw-out-' + w.id), metaEl = $('#sw-meta-' + w.id);
+      outEl.textContent = ''; metaEl.textContent = 'streaming…';
+      const res = await streamCompletion({
+        model: workerModel, temperature: 0.35, max_tokens: 320, think: false, signal: swarmAbort.signal,
+        messages: [
+          { role: 'system', content: sharedSystemBrief },
+          { role: 'user', content: `You are Worker ${w.id + 1} (${w.role}). Execute your assigned subtask now:\n${w.subtask}` },
+        ],
+        onUpdate: ({ content, liveTps }) => {
+          w.tps = liveTps;
+          outEl.textContent = content;
+          metaEl.textContent = `${liveTps.toFixed(1)} tok/s…`;
+          if (performance.now() - lastDiagramTick > 500) {
+            lastDiagramTick = performance.now();
+            swarmState.aggTps = swarmState.workers.reduce((acc, x) => acc + (x.tps || 0), 0);
+            swarmState.wallSec = (performance.now() - tStart) / 1000;
+            renderSwarmLivebar();
+          }
+        },
+      });
+      w.status = 'done';
+      w.output = res.content;
+      w.tps = res.hud.tps;
+      w.evalN = res.hud.eval_n;
+      w.cachePct = res.hud.cache_pct;
+      renderMarkdownSafe(outEl, res.content);
+      metaEl.textContent = `${w.evalN} tok · ${w.tps.toFixed(1)} t/s${w.cachePct != null ? ' · KV ' + w.cachePct.toFixed(0) + '%' : ''}`;
+      swarmState.totalTok += w.evalN;
+      const cachedWorkers = swarmState.workers.filter(x => x.cachePct != null);
+      swarmState.avgCachePct = cachedWorkers.length ? cachedWorkers.reduce((a, x) => a + x.cachePct, 0) / cachedWorkers.length : 0;
+      const workSec = Math.max(0.1, (performance.now() - tWork) / 1000);
+      swarmState.aggTps = swarmState.workers.reduce((a, x) => a + x.evalN, 0) / workSec;
+      swarmState.wallSec = (performance.now() - tStart) / 1000;
+      $('#swarm-stats').textContent = `${swarmState.totalTok} tok · ${swarmState.aggTps.toFixed(1)} tok/s · KV ${swarmState.avgCachePct.toFixed(0)}%`;
+      renderSwarmDiagram();
+    };
+
+    await Promise.all(swarmState.workers.map(runWorker));
+
+    // PHASE 4: Synthesizer combines all worker outputs into one cohesive final answer
+    if (doSynth) {
+      swarmState.phase = 'synthesizing';
+      renderSwarmDiagram();
+      $('#swarm-final-card').style.display = 'block';
+      const finalOut = $('#swarm-final-out'), finalMeta = $('#swarm-final-meta');
+      finalOut.textContent = ''; finalMeta.textContent = 'synthesizing…';
+      const combinedInputs = swarmState.workers.map(w => `### Worker ${w.id + 1}: ${w.role}\n${w.output}`).join('\n\n');
+      const synRes = await streamCompletion({
+        model: orchModel, temperature: 0.3, max_tokens: 750, think: false, signal: swarmAbort.signal,
+        messages: [
+          { role: 'system', content: 'You are the lead Orchestrator Synthesizer. Merge the parallel specialist outputs into one clean, cohesive, well-structured Markdown deliverable that directly answers the user task.' },
+          { role: 'user', content: `Original Task:\n${task}\n\nSpecialist Worker Outputs:\n${combinedInputs}\n\nProduce the unified final deliverable:` },
+        ],
+        onUpdate: ({ content, liveTps }) => {
+          finalOut.textContent = content;
+          finalMeta.textContent = `${liveTps.toFixed(1)} tok/s…`;
+        },
+      });
+      swarmState.finalMd = synRes.content;
+      swarmState.totalTok += synRes.hud.eval_n;
+      renderMarkdownSafe(finalOut, synRes.content);
+      finalMeta.textContent = `${synRes.hud.eval_n} tok · ${synRes.hud.tps.toFixed(1)} tok/s`;
+    }
+
+    swarmState.phase = 'done';
+    swarmState.wallSec = (performance.now() - tStart) / 1000;
+    $('#swarm-stats').textContent = `Done in ${swarmState.wallSec.toFixed(1)}s · ${swarmState.totalTok} tok · ${swarmState.aggTps.toFixed(1)} tok/s workers · KV ${swarmState.avgCachePct.toFixed(0)}%`;
+    renderSwarmDiagram();
+  } catch (e) {
+    swarmState.phase = 'error';
+    $('#swarm-stats').textContent = e.name === 'AbortError' ? 'Swarm stopped' : ('Error: ' + e.message);
+    renderSwarmDiagram();
+  } finally {
+    swarmAbort = null;
+    btn.disabled = false; btn.textContent = '▶ Run Orchestrator Swarm'; stopBtn.style.display = 'none';
+    refreshStatus();
+  }
+};
+renderSwarmDiagram();
 
 // Cmd+K Quick Switcher
 function openCmdK() {
@@ -2033,9 +2603,10 @@ function renderCmdK(q) {
   const items = [
     ...allAgents.map(g => ({ label: `${g.avatar} Gem: ${g.name}`, sub: g.tagline, run: () => startChatWithGem(g) })),
     ...allModels.filter(m => m.servable).map(m => ({ label: `Model: ${m.name}`, sub: `${(m.size/1e9).toFixed(1)} GB`, run: () => { $('#model-select').value = m.name; updateModelMeta(); switchTab('chat'); } })),
+    { label: '🎨 Appearance & Color Themes', sub: 'Switch between 6 dark & light themes', run: () => { renderThemeGrid(); applyPreferences(); $('#dlg-theme').showModal(); } },
     { label: 'Tab: Gems / Custom Agents Studio', sub: 'Create & customize agents', run: () => switchTab('gems') },
+    { label: 'Tab: Orchestrator Swarm & Live Diagram', sub: '1 Orchestrator -> 1-4 parallel workers', run: () => switchTab('swarm') },
     { label: 'Tab: Arena Side-by-Side Compare', sub: 'Compare 2 models or Gems', run: () => switchTab('arena') },
-    { label: 'Tab: Live Architecture Diagram', sub: 'Animated real-time engine dataflow', run: () => switchTab('arch') },
     { label: 'Tab: Dashboard, Doctor & HF Hub', sub: 'Metrics, auto-detect & HF search', run: () => switchTab('dash') },
     { label: 'Tab: About Kiln & Version Info', sub: 'Build stamp, machine specs & updates', run: () => switchTab('about') },
   ];
@@ -2142,295 +2713,6 @@ async function refreshDoctor() {
   } catch { /* ignore */ }
 }
 $('#btn-run-doctor').onclick = refreshDoctor;
-
-// LIVE ANIMATED ARCHITECTURE DIAGRAM (Harnessmith-inspired schematic + moving SVG packets)
-let archPulseDemo = false;
-let archPulseTick = 0;
-let archPulseTimer = null;
-function escXml(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-function svgBox(x, y, w, h, l1, l2, cls = '', l2cls = 't2', id = '', tab = '') {
-  return `<g class="bx ${cls}"${id ? ` id="${id}"` : ''}${tab ? ` data-jump="${tab}"` : ''}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4"/><text class="t1" x="${x + w / 2}" y="${y + h / 2 - (l2 ? 3 : -4)}" text-anchor="middle">${escXml(l1)}</text>${l2 ? `<text class="${l2cls}" x="${x + w / 2}" y="${y + h / 2 + 11}" text-anchor="middle">${escXml(l2)}</text>` : ''}</g>`;
-}
-function svgNum(x, y, n) {
-  return `<g class="num"><circle cx="${x}" cy="${y}" r="9"/><text x="${x}" y="${y + 3.5}">${n}</text></g>`;
-}
-const KILN_SVG_DEFS = `<defs><marker id="k-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path class="ahp" d="M0,0 L10,5 L0,10 z"/></marker></defs>`;
-
-async function refreshArch(preloadedStatus = null) {
-  try {
-    const [st, reqs, cache] = await Promise.all([
-      preloadedStatus ? Promise.resolve(preloadedStatus) : fetch(originUrl + '/kiln/status').then(x => x.json()),
-      fetch(originUrl + '/kiln/metrics').then(x => x.json()),
-      fetch(originUrl + '/kiln/cache').then(x => x.json()),
-    ]);
-    renderArchitecture(st, reqs, cache);
-  } catch { /* ignore */ }
-}
-
-function renderArchitecture(st, reqs, cache) {
-  const loaded = st.loaded || [];
-  const primary = loaded[0] || null;
-  const reqList = reqs?.requests || [];
-  const cacheFiles = cache?.files || [];
-  const nowSec = Math.floor(Date.now() / 1000);
-  const recentReq = reqList.length ? reqList[reqList.length - 1] : null;
-  const recentActive = recentReq && (nowSec - (recentReq.ts || 0) < 12);
-  const realBusy = loaded.some(b => (b.inflight || 0) > 0);
-  const sim = archPulseDemo;
-  const anyFlow = realBusy || recentActive || sim;
-
-  let pt = 0, ct = 0, tpsSum = 0, tpsCnt = 0, busySlots = 0, pinnedSlots = 0, totalSlots = 0;
-  for (const b of loaded) {
-    pt += b.telemetry?.prompt_tokens || 0;
-    ct += b.telemetry?.cached_tokens || 0;
-    if (b.telemetry?.avg_decode_tps > 0) { tpsSum += b.telemetry.avg_decode_tps; tpsCnt++; }
-    for (const s of (b.slots || [])) {
-      totalSlots++;
-      if (s.busy) busySlots++;
-      if (s.has_session) pinnedSlots++;
-    }
-  }
-  const cachePct = pt > 0 ? ((ct / pt) * 100).toFixed(1) : (sim ? '99.7' : '0.0');
-  const avgTps = tpsCnt ? (tpsSum / tpsCnt).toFixed(1) : (sim ? '99.2' : '0.0');
-  const rssGb = ((st.memory_rss_bytes || st.memory_estimated_bytes || 0) / 1e9).toFixed(1);
-
-  // Live telemetry bar
-  const lb = $('#arch-livebar'); lb.replaceChildren();
-  const mkSpan = (htmlTxt, val) => {
-    const sp = document.createElement('span');
-    sp.textContent = htmlTxt + ' ';
-    const b = document.createElement('b'); b.textContent = val; sp.appendChild(b);
-    return sp;
-  };
-  const statusSpan = document.createElement('span');
-  const dot = document.createElement('span'); dot.className = 'dot ' + (anyFlow ? 'hot' : 'live'); dot.style.marginRight = '6px'; dot.style.display = 'inline-block';
-  statusSpan.append(dot, document.createTextNode(sim ? 'SIMULATED SWARM PULSE' : realBusy ? 'GENERATING LIVE' : primary ? 'ENGINE READY' : 'IDLE'));
-  lb.append(
-    statusSpan,
-    mkSpan('MODEL', primary ? primary.model : 'none loaded'),
-    mkSpan('SLOTS', sim ? '4/4 ACTIVE' : `${busySlots} busy · ${pinnedSlots} pinned / ${totalSlots || 4}`),
-    mkSpan('KV CACHE HIT', cachePct + '%'),
-    mkSpan('SPEED', avgTps + ' tok/s'),
-    mkSpan('NVME PREFIXES', String(cacheFiles.length)),
-    mkSpan('RSS', rssGb + ' GB'),
-  );
-
-  // Figure 1 — Live Architecture SVG
-  const slotsData = primary?.slots?.length ? primary.slots.slice(0, 4) : [
-    { id: 0, busy: false, has_session: false },
-    { id: 1, busy: false, has_session: false },
-    { id: 2, busy: false, has_session: false },
-    { id: 3, busy: false, has_session: false },
-  ];
-  const slotCount = slotsData.length;
-  const slotH = 58, slotGap = 10, slotTop = 76;
-
-  let o = `<svg viewBox="0 0 1120 495" role="img" aria-label="Kiln live system architecture">${KILN_SVG_DEFS}`;
-  // Process boundary
-  o += `<rect class="grp" x="164" y="14" width="942" height="432" rx="8"/><text class="t3" x="178" y="31">KILN ENGINE PROCESS (RUST · AXUM :11435 · ZERO-COPY GGUF · SLOTROUTER)</text>`;
-
-  // Sources boundary
-  o += `<rect class="grp" x="10" y="64" width="136" height="296" rx="8"/><text class="t3" x="20" y="81">CLIENTS &amp; GEMS</text>`;
-  o += svgBox(20, 96, 116, 46, 'KILN STUDIO', 'CHAT · ARENA · SWARM', anyFlow ? 'live' : '', 't2', 'k-src-ui', 'chat');
-  o += svgBox(20, 156, 116, 46, 'CUSTOM GEMS', `${allAgents.length} VIRTUAL gem:id`, sim ? 'live' : '', 't2 tok', 'k-src-gem', 'gems');
-  o += svgBox(20, 216, 116, 46, 'AGENT APIS', 'OPENAI·OLLAMA·CLAUDE', recentActive ? 'live' : '', 't2', 'k-src-api', 'dash');
-  o += svgBox(20, 276, 116, 46, 'CLI & FIRE APP', 'MACOS TRAY · BENCH', 'dash', 't2', 'k-src-cli', 'about');
-  o += svgNum(78, 344, 1);
-
-  // Wires from sources -> HTTP Router
-  o += `<path class="main ${anyFlow ? 'hot' : ''}" d="M136,119 H156 V178 H188"/>`;
-  o += `<path class="main ${sim ? 'hot' : ''}" d="M136,179 H188"/>`;
-  o += `<path class="main" d="M136,239 H156 V178"/>`;
-  o += `<path class="main" d="M136,299 H156 V239"/>`;
-  o += `<path id="k-w-in" d="M136,119 H156 V178 H188" fill="none" stroke="none"/>`;
-  o += `<path id="k-w-gem" d="M136,179 H188" fill="none" stroke="none"/>`;
-
-  // Stage 2: HTTP Router + Gem Resolver
-  o += svgNum(254, 128, 2);
-  o += svgBox(190, 148, 128, 60, 'HTTP ROUTER', 'DIALECT + GEM RESOLVE', anyFlow ? 'live' : '', 't2', 'k-router', 'dash');
-
-  // Local Tool Engine below Router
-  const toolActive = sim || (recentReq && recentReq.path === '/kiln/tools/execute');
-  o += `<path class="evt ${toolActive ? 'hot' : ''}" id="k-w-tool" d="M254,208 V262"/>`;
-  o += svgBox(190, 266, 128, 52, 'LOCAL TOOLS', 'CALC · TIME · JSON', toolActive ? 'flash-tool' : '', 't2 tinfo', 'k-tools', 'gems');
-
-  // Wire Router -> SlotRouter
-  o += `<path class="main ${anyFlow ? 'hot' : ''}" id="k-w-r2s" d="M318,178 H366"/>`;
-  o += `<text class="t2" x="342" y="170" text-anchor="middle">ROUTE</text>`;
-
-  // Stage 3: Prefix-Aware SlotRouter
-  o += svgNum(434, 128, 3);
-  o += svgBox(368, 148, 132, 60, 'SLOTROUTER', `FNV1A PIN · ${cachePct}% HIT`, anyFlow ? 'live' : '', 't2 tok', 'k-slotrouter', 'dash');
-
-  // Two cylinders below SlotRouter: NVMe Prefix Cache + Zero-Copy GGUF Store
-  const cacheHot = sim || cacheFiles.length > 0;
-  o += `<path class="evt ${anyFlow ? 'hot' : ''}" id="k-w-nvme" d="M402,208 V256"/>`;
-  o += `<g class="bx ${anyFlow ? 'flash-cache' : ''}" data-jump="dash"><path class="cyl" d="M352,262 a50,8 0 0 0 100,0 a50,8 0 0 0 -100,0 v44 a50,8 0 0 0 100,0 v-44"/><text class="t1" x="402" y="286" text-anchor="middle">NVME KV</text><text class="t2 tok" x="402" y="299" text-anchor="middle">${cacheFiles.length} PREFIXES</text></g>`;
-
-  o += `<path class="evt" id="k-w-gguf" d="M468,208 V344 H452"/>`;
-  o += `<g class="bx" data-jump="dash"><path class="cyl" d="M352,350 a50,8 0 0 0 100,0 a50,8 0 0 0 -100,0 v44 a50,8 0 0 0 100,0 v-44"/><text class="t1" x="402" y="374" text-anchor="middle">GGUF STORE</text><text class="t2" x="402" y="387" text-anchor="middle">${st.models_servable || 0} ZERO-COPY</text></g>`;
-
-  // Stage 4: Parallel Continuous-Batching Slots
-  const slotsBoxH = slotCount * (slotH + slotGap) + 34;
-  o += `<rect class="grp" x="530" y="54" width="556" height="${slotsBoxH}" rx="8"/><text class="t3" x="542" y="70">CONTINUOUS BATCHING SLOTS (-np ${slotCount} --kv-unified · ${primary ? escXml(primary.profile?.kv_type || 'q8_0') : 'q8_0'} KV)</text>`;
-  o += svgNum(1068, 70, 4);
-  o += `<path class="main ${anyFlow ? 'hot' : ''}" d="M500,178 H516"/>`;
-
-  const microStages = [['PREFILL', 'RESTORE'], ['KV / SSM', 'Q8_0 POOL'], ['DECODE', 'SPECULATE'], ['STREAM', 'SSE / NDJSON']];
-  for (let i = 0; i < slotCount; i++) {
-    const s = slotsData[i];
-    const y = slotTop + i * (slotH + slotGap);
-    const cy = y + slotH / 2;
-    const isBusy = s.busy || (sim && (archPulseTick + i) % 2 === 0);
-    const isPin = s.has_session || sim;
-    const sCls = isBusy ? 'live' : isPin ? 'pinned' : 'dash';
-    const sLbl = isBusy ? 'GENERATING' : isPin ? 'PINNED · CACHED' : 'EMPTY SLOT';
-    o += `<path class="main ${isBusy ? 'hot' : ''}" d="M516,178 V${cy} H542"/>`;
-    o += `<path id="k-w-sl-${i}" d="M318,178 H516 V${cy} H542" fill="none" stroke="none"/>`;
-    o += `<g class="bx ${sCls}" data-jump="dash"><rect x="542" y="${y}" width="532" height="${slotH}" rx="5"/></g>`;
-    o += `<text class="t1" x="552" y="${y + 15}">SLOT ${s.id}</text><text class="t2 ${isBusy ? 'tacc' : isPin ? 'tok' : ''}" x="1064" y="${y + 15}" text-anchor="end">${sLbl}</text>`;
-    microStages.forEach(([a, b], j) => {
-      const mx = 552 + j * 130;
-      const activeMicro = isBusy && ((archPulseTick + i) % 4 === j);
-      o += svgBox(mx, y + 22, 114, 29, a, b, activeMicro ? 'now' : (isBusy || isPin) ? '' : 'off', 't2', '', 'dash');
-      if (j < 3) o += `<path class="data" d="M${mx + 114},${y + 36} H${mx + 128}"/>`;
-    });
-    if (isBusy) {
-      o += `<circle r="4.5" class="pkt"><animateMotion dur="${(1.1 + i * 0.18).toFixed(2)}s" repeatCount="indefinite"><mpath href="#k-w-sl-${i}"/></animateMotion></circle>`;
-    }
-  }
-
-  // Metal GPU & Speculative Engine box below Slots
-  const gpuY = slotTop + slotCount * (slotH + slotGap) + 32;
-  const specType = primary?.profile?.spec_type || 'ngram-map-k4v';
-  o += svgBox(542, gpuY, 260, 52, 'METAL GPU · LLAMA-SERVER', `${st.llama_server?.version || '1.1.0'} · ${avgTps} TOK/S`, anyFlow ? 'live' : '', 't2 tacc', 'k-gpu', 'dash');
-  o += svgBox(818, gpuY, 256, 52, 'SPECULATIVE DECODER', `${specType.toUpperCase()} · CHECKPOINTS`, anyFlow ? 'pinned' : '', 't2 tok', 'k-spec', 'dash');
-  o += `<path class="evt ${anyFlow ? 'hot' : ''}" id="k-w-gpu" d="M672,${slotTop + slotCount * (slotH + slotGap) + 8} V${gpuY - 2}"/>`;
-  o += `<path class="evt ${anyFlow ? 'hot' : ''}" id="k-w-spec" d="M946,${slotTop + slotCount * (slotH + slotGap) + 8} V${gpuY - 2}"/>`;
-
-  // Animated packets on shared wires
-  if (anyFlow) {
-    o += `<circle r="4.5" class="pkt"><animateMotion dur="1.0s" repeatCount="indefinite"><mpath href="#k-w-in"/></animateMotion></circle>`;
-    o += `<circle r="4" class="pkt cache"><animateMotion dur="1.15s" repeatCount="indefinite"><mpath href="#k-w-nvme"/></animateMotion></circle>`;
-    o += `<circle r="4" class="pkt gpu"><animateMotion dur="0.9s" repeatCount="indefinite"><mpath href="#k-w-gpu"/></animateMotion></circle>`;
-    o += `<circle r="3.8" class="pkt gpu"><animateMotion dur="1.1s" repeatCount="indefinite"><mpath href="#k-w-spec"/></animateMotion></circle>`;
-  }
-  if (sim) {
-    o += `<circle r="4" class="pkt"><animateMotion dur="0.85s" repeatCount="indefinite"><mpath href="#k-w-gem"/></animateMotion></circle>`;
-  }
-  if (toolActive) {
-    o += `<circle r="4" class="pkt tool"><animateMotion dur="0.95s" repeatCount="indefinite"><mpath href="#k-w-tool"/></animateMotion></circle>`;
-  }
-
-  // Return stream loop at bottom
-  o += `<path class="main ${anyFlow ? 'hot' : ''}" id="k-w-ret" d="M1086,210 H1104 V468 H78 V364"/>`;
-  if (anyFlow) {
-    o += `<circle r="4.5" class="pkt"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#k-w-ret"/></animateMotion></circle>`;
-  }
-  o += svgNum(120, 468, 5);
-  o += `<text class="t2" x="138" y="463">ZERO-BUFFER SSE / NDJSON TOKEN STREAM + LIVE TTFT · TOK/S · KV CACHE TELEMETRY BACK TO CLIENTS</text>`;
-
-  // Legend
-  o += `<g transform="translate(188,432)"><circle cx="6" cy="-3" r="4" class="pkt"/><text class="t2" x="16" y="0">REQUEST FLOW</text><circle cx="112" cy="-3" r="4" class="pkt cache"/><text class="t2" x="122" y="0">NVME KV CACHE</text><circle cx="232" cy="-3" r="4" class="pkt tool"/><text class="t2" x="242" y="0">LOCAL TOOLS</text><circle cx="336" cy="-3" r="4" class="pkt gpu"/><text class="t2" x="346" y="0">METAL GPU / SPEC</text></g>`;
-  o += `</svg>`;
-
-  const fig1 = $('#arch-fig1');
-  fig1.innerHTML = o;
-  fig1.querySelectorAll('[data-jump]').forEach(g => {
-    g.addEventListener('click', () => switchTab(g.getAttribute('data-jump')));
-  });
-
-  // Figure 2 — 8-stage Request & Cache Lifecycle
-  const lifeStages = [
-    ['1. REQUEST', 'OAI/OLLAMA'],
-    ['2. GEM/DIALECT', 'PROMPT+DOCS'],
-    ['3. PREFIX HASH', 'FNV1A ROOT'],
-    ['4. NVME CACHE', '~70MS LOAD'],
-    ['5. SLOT PIN', 'ZERO EVICT'],
-    ['6. METAL GPU', 'Q8_0 KV'],
-    ['7. TOOL LOOP', 'CALC/JSON'],
-    ['8. STREAM', 'SSE + HUD']
-  ];
-  const W = 118, G = 18, X = i => 14 + i * (W + G);
-  let f2 = `<svg viewBox="0 0 1100 175" role="img" aria-label="Kiln request lifecycle">${KILN_SVG_DEFS}`;
-  const activeStage = sim ? (archPulseTick % lifeStages.length) : realBusy ? 5 : recentActive ? 7 : -1;
-  lifeStages.forEach(([a, b], i) => {
-    const cls = i === activeStage ? 'now' : (activeStage > i ? 'pinned' : '');
-    f2 += svgBox(X(i), 36, W, 48, a, b, cls, 't2');
-    if (i < lifeStages.length - 1) {
-      f2 += `<path class="data" id="k-l2-${i}" d="M${X(i) + W},60 H${X(i + 1) - 2}"/>`;
-      if (anyFlow && (i === activeStage || sim)) {
-        f2 += `<circle r="3.5" class="pkt"><animateMotion dur="0.7s" repeatCount="indefinite"><mpath href="#k-l2-${i}"/></animateMotion></circle>`;
-      }
-    }
-  });
-  f2 += `<path class="evt" d="M${X(3) + 59},84 V126"/><text class="t2 tok" x="${X(3) + 6}" y="142">SINGLE-FLIGHT PREFILL</text><text class="t2" x="${X(3) + 6}" y="155">SHARED ACROSS 4+ AGENTS</text>`;
-  f2 += `<path class="evt" d="M${X(5) + 59},84 V126"/><text class="t2 tacc" x="${X(5) + 6}" y="142">CONTINUOUS BATCHING</text><text class="t2" x="${X(5) + 6}" y="155">UP TO 10.0× FASTER SWARMS</text>`;
-  f2 += `<path class="evt" d="M${X(6) + 59},36 V18 H${X(1) + 59} V34"/><text class="t2 tinfo" x="${X(3) + 30}" y="14">TOOL RESULT LOOP (AUTOMATIC MULTI-STEP TOOL EXECUTION)</text>`;
-  f2 += `</svg>`;
-  $('#arch-fig2').innerHTML = f2;
-
-  // Live "Where It Reaches Now" table
-  const wb = $('#arch-where-body'); wb.replaceChildren();
-  const rows = [];
-  for (const b of loaded) {
-    for (const s of (b.slots || [])) {
-      rows.push([
-        `${b.model} · Slot ${s.id}`,
-        s.busy ? 'GENERATING' : s.has_session ? 'PINNED' : 'EMPTY',
-        `:${b.port} (${b.profile?.kv_type || 'q8_0'} · ${b.profile?.spec_type || 'none'})`,
-        `${((b.telemetry?.cache_hit_rate || 0) * 100).toFixed(1)}%`,
-        `${(b.telemetry?.avg_decode_tps || 0).toFixed(1)} tok/s`
-      ]);
-    }
-  }
-  for (const r of reqList.slice(-4).reverse()) {
-    rows.push([
-      `Recent · Slot ${r.slot}`,
-      'COMPLETED',
-      `${r.path} (${r.model})`,
-      r.prompt_tokens > 0 ? `${((r.cached_tokens / (r.prompt_tokens + r.cached_tokens)) * 100).toFixed(0)}%` : '—',
-      `${(r.tps || 0).toFixed(1)} tok/s (${r.wall_ms}ms)`
-    ]);
-  }
-  if (!rows.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td'); td.colSpan = 5; td.style.color = 'var(--text-muted)';
-    td.textContent = 'Idle — send a Chat message, launch Arena/Swarm, or click Simulate Live Swarm above.';
-    tr.appendChild(td); wb.appendChild(tr);
-  } else {
-    for (const cols of rows) {
-      const tr = document.createElement('tr');
-      cols.forEach((v, idx) => {
-        const td = document.createElement('td');
-        if (idx !== 1) td.className = 'mono';
-        if (idx === 1) {
-          const sp = document.createElement('span');
-          sp.className = 'doc-pill ' + (v === 'GENERATING' ? 'warn' : v === 'PINNED' || v === 'COMPLETED' ? 'ok' : 'info');
-          sp.textContent = v; td.appendChild(sp);
-        } else {
-          td.textContent = v;
-        }
-        tr.appendChild(td);
-      });
-      wb.appendChild(tr);
-    }
-  }
-}
-
-$('#btn-arch-refresh').onclick = () => refreshArch();
-$('#btn-arch-pulse').onclick = () => {
-  archPulseDemo = !archPulseDemo;
-  $('#btn-arch-pulse').textContent = archPulseDemo ? '■ Stop Swarm Simulation' : '⚡ Simulate Live Swarm';
-  if (archPulseDemo) {
-    archPulseTimer = setInterval(() => { archPulseTick++; if ($('#view-arch').classList.contains('active')) refreshArch(); }, 1100);
-  } else if (archPulseTimer) {
-    clearInterval(archPulseTimer); archPulseTimer = null;
-  }
-  refreshArch();
-};
 
 // ABOUT PAGE (PortalControl-style structured facts + Copy System Report)
 let lastSystemInfo = null;
