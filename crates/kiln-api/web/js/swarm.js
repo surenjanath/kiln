@@ -373,7 +373,55 @@ async function runManualSandboxCommand() {
   }
 }
 $('#btn-sb-cmd-run').onclick = runManualSandboxCommand;
-$('#sb-cmd-input').onkeydown = (e) => { if (e.key === 'Enter') runManualSandboxCommand(); };
+$('#sb-cmd-input').onkeydown = (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (e.isComposing || e.keyCode === 229) return;
+    runManualSandboxCommand();
+  }
+};
+
+// Recent Sandboxes history picker (reopen any previously built website/workspace!)
+async function refreshSandboxHistory() {
+  const sel = $('#sb-history-select');
+  if (!sel) return;
+  try {
+    const r = await fetch(originUrl + '/kiln/sandbox');
+    if (!r.ok) return;
+    const d = await r.json();
+    const list = d.sandboxes || [];
+    const cur = sel.value;
+    sel.replaceChildren();
+    const def = document.createElement('option');
+    def.value = '';
+    def.textContent = list.length ? `📂 Recent Sandboxes (${list.length})` : '📂 No saved sandboxes yet';
+    sel.appendChild(def);
+    for (const s of list) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = `${s.has_index ? '🌐 ' : '📁 '}${s.id} (${s.files} files)`;
+      sel.appendChild(opt);
+    }
+    if (cur && list.some(s => s.id === cur)) sel.value = cur;
+  } catch {}
+}
+
+$('#sb-history-select').onchange = async (e) => {
+  const id = e.target.value;
+  if (!id) return;
+  swarmState.sandboxId = id;
+  swarmState.sandboxPreviewUrl = `/kiln/sandbox/${id}/preview/`;
+  swarmState.sandboxEnabled = true;
+  swarmState.selectedFile = null;
+  $('#swarm-sandbox-card').style.display = 'block';
+  $('#sb-meta-id').textContent = id;
+  $('#sb-meta-path').textContent = `Reopened sandbox ${id}`;
+  await refreshSandboxFiles(true);
+  switchSandboxTab(swarmState.sandboxHasIndex ? 'preview' : 'files');
+  renderSwarmDiagram();
+  showToast(`Loaded sandbox ${id}`, 'ok');
+};
+refreshSandboxHistory();
 
 // ============ SANDBOX TOOL EXECUTION HELPER ============
 async function executeSandboxTool(sandboxId, name, rawArgs, actor, workerObj) {
@@ -926,6 +974,7 @@ $('#btn-run-swarm').onclick = async () => {
     swarmAbort = null;
     btn.disabled = false; btn.textContent = '▶ Run Orchestrator Swarm'; stopBtn.style.display = 'none';
     refreshStatus();
+    refreshSandboxHistory();
   }
 };
 

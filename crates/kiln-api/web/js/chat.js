@@ -1,6 +1,317 @@
 'use strict';
 
-// ============ CHAT UI, ATTACHMENTS, VOICE & GEM TOOL LOOP ============
+// ============ PRO CHAT STUDIO: CANVAS, SLASH PROMPTS, FORK, TTS, DRAG-DROP & SANDBOX RUN ============
+
+const DEFAULT_PROMPTS = [
+  { slash: '/website', title: 'Build Interactive Web App (Canvas)', body: 'Build a sleek, modern single-file HTML/CSS/JS interactive web app that I can preview live in the Canvas for: ' },
+  { slash: '/refactor', title: 'Clean Refactor & Optimize', body: 'Refactor the following code for clarity, performance, and idiomatic best practices. Explain key improvements concisely:\n\n' },
+  { slash: '/tests', title: 'Write Automated Tests', body: 'Write thorough unit & edge-case tests for the following code, runnable directly in a sandbox:\n\n' },
+  { slash: '/debug', title: 'Root-Cause Debugger', body: 'Diagnose the root cause of this bug step-by-step and provide the minimal verified fix:\n\n' },
+  { slash: '/explain', title: 'Clear Visual Explanation', body: 'Explain this clearly with a crisp mental model, concrete example, and common pitfalls:\n\n' },
+  { slash: '/review', title: 'Senior Code Review', body: 'Do a concise senior engineering review focusing on correctness, security, edge cases, and performance:\n\n' },
+  { slash: '/sql', title: 'SQL Query & Schema Designer', body: 'Write an optimized SQL query with index recommendations for:\n\n' },
+  { slash: '/summarize', title: 'Executive Bullet Summary', body: 'Summarize the following into key takeaways, action items, and open risks:\n\n' },
+  { slash: '/swarm', title: 'Launch Sandboxed Swarm Task', body: '/swarm ', isAction: true },
+];
+
+let customPrompts = JSON.parse(localStorage.getItem('kiln_custom_prompts_v1') || '[]');
+let chatArtifacts = [];
+let activeArtifactIdx = -1;
+let slashSelIdx = 0;
+let activeTtsBtn = null;
+
+function allPromptTemplates() { return [...customPrompts, ...DEFAULT_PROMPTS]; }
+function saveCustomPrompts() { localStorage.setItem('kiln_custom_prompts_v1', JSON.stringify(customPrompts.slice(0, 40))); }
+
+// Collapsible Sidebar
+let sidebarCollapsed = localStorage.getItem('kiln_sidebar_collapsed') === '1';
+function applySidebarState() {
+  const lay = $('#chat-layout');
+  if (lay) lay.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+}
+$('#btn-toggle-sidebar').onclick = () => {
+  sidebarCollapsed = !sidebarCollapsed;
+  localStorage.setItem('kiln_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+  applySidebarState();
+};
+applySidebarState();
+
+// Per-Chat System Prompt Drawer
+function syncSystemPromptUI() {
+  const c = currentChat();
+  const inp = $('#chat-sys-input');
+  if (inp) inp.value = c.systemPrompt || '';
+  const btn = $('#btn-toggle-sys');
+  if (btn) btn.classList.toggle('active', Boolean((c.systemPrompt || '').trim()));
+}
+$('#btn-toggle-sys').onclick = () => {
+  const bar = $('#chat-sys-bar');
+  const open = bar.style.display === 'none';
+  bar.style.display = open ? 'block' : 'none';
+  if (open) $('#chat-sys-input').focus();
+};
+$('#chat-sys-input').oninput = (e) => {
+  const c = currentChat();
+  c.systemPrompt = e.target.value;
+  saveChats();
+  syncSystemPromptUI();
+  updateContextMeter();
+};
+$('#btn-sys-clear').onclick = () => {
+  const c = currentChat();
+  c.systemPrompt = '';
+  saveChats();
+  syncSystemPromptUI();
+  updateContextMeter();
+  showToast('Chat system prompt cleared');
+};
+
+// ============ LIVE ARTIFACT & CODE CANVAS ============
+function extractArtifactsFromChat(chat) {
+  const found = [];
+  let idx = 0;
+  for (const m of chat.messages || []) {
+    if (m.role !== 'assistant' || !m.content) continue;
+    const re = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
+    let match;
+    while ((match = re.exec(m.content)) !== null) {
+      const lang = (match[1] || 'txt').toLowerCase();
+      const code = match[2] || '';
+      if (code.trim().length < 40 && lang !== 'html' && lang !== 'svg') continue;
+      idx++;
+      found.push({ id: idx, lang, code, title: `#${idx} · ${lang.toUpperCase()} (${code.split('\n').length} lines)` });
+    }
+  }
+  return found;
+}
+
+function syncArtifactButton() {
+  chatArtifacts = extractArtifactsFromChat(currentChat());
+  const btn = $('#btn-toggle-canvas');
+  const cnt = $('#art-count');
+  if (cnt) cnt.textContent = String(chatArtifacts.length);
+  if (btn) btn.style.display = chatArtifacts.length > 0 ? 'inline-flex' : 'none';
+  const sel = $('#art-select');
+  if (sel) {
+    sel.replaceChildren();
+    chatArtifacts.forEach((a, i) => {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = a.title;
+      sel.appendChild(opt);
+    });
+    if (activeArtifactIdx >= chatArtifacts.length) activeArtifactIdx = chatArtifacts.length - 1;
+    if (activeArtifactIdx >= 0) sel.value = String(activeArtifactIdx);
+  }
+}
+
+function setArtifactMode(mode) {
+  const isPrev = mode === 'preview';
+  $('#btn-art-mode-preview').classList.toggle('active', isPrev);
+  $('#btn-art-mode-code').classList.toggle('active', !isPrev);
+  $('#art-vp-bar').style.display = isPrev ? 'flex' : 'none';
+  $('#art-preview-wrap').style.display = isPrev ? 'flex' : 'none';
+  $('#art-code-wrap').style.display = isPrev ? 'none' : 'block';
+}
+
+function renderActiveArtifact() {
+  const art = chatArtifacts[activeArtifactIdx];
+  if (!art) return;
+  const isWeb = art.lang === 'html' || art.lang === 'svg';
+  $('#btn-art-mode-preview').style.display = isWeb ? 'inline-flex' : 'none';
+  if (isWeb) {
+    $('#art-iframe').srcdoc = art.code;
+    setArtifactMode('preview');
+  } else {
+    setArtifactMode('code');
+  }
+  highlightCodeSafe($('#art-code-view'), art.code, art.lang);
+  $('#art-run-out').style.display = 'none';
+}
+
+function openArtifactCanvas(artObj) {
+  syncArtifactButton();
+  let idx = -1;
+  if (artObj?.code) {
+    idx = chatArtifacts.findIndex(a => a.code === artObj.code);
+    if (idx < 0) {
+      chatArtifacts.push({ id: chatArtifacts.length + 1, lang: artObj.lang || 'txt', code: artObj.code, title: artObj.title || 'Artifact' });
+      idx = chatArtifacts.length - 1;
+      const sel = $('#art-select');
+      if (sel) {
+        const opt = document.createElement('option');
+        opt.value = String(idx); opt.textContent = chatArtifacts[idx].title;
+        sel.appendChild(opt);
+      }
+    }
+  } else {
+    idx = chatArtifacts.length - 1;
+  }
+  if (idx < 0) return;
+  activeArtifactIdx = idx;
+  if ($('#art-select')) $('#art-select').value = String(idx);
+  $('#chat-layout').classList.add('has-canvas');
+  $('#btn-toggle-canvas').style.display = 'inline-flex';
+  $('#btn-toggle-canvas').classList.add('active');
+  renderActiveArtifact();
+}
+
+$('#btn-toggle-canvas').onclick = () => {
+  const lay = $('#chat-layout');
+  if (lay.classList.contains('has-canvas')) {
+    lay.classList.remove('has-canvas');
+    $('#btn-toggle-canvas').classList.remove('active');
+  } else {
+    openArtifactCanvas();
+  }
+};
+$('#btn-art-close').onclick = () => {
+  $('#chat-layout').classList.remove('has-canvas');
+  $('#btn-toggle-canvas').classList.remove('active');
+};
+$('#art-select').onchange = (e) => {
+  activeArtifactIdx = parseInt(e.target.value, 10) || 0;
+  renderActiveArtifact();
+};
+$('#btn-art-mode-preview').onclick = () => setArtifactMode('preview');
+$('#btn-art-mode-code').onclick = () => setArtifactMode('code');
+$('#btn-art-reload').onclick = () => {
+  const art = chatArtifacts[activeArtifactIdx];
+  if (art) $('#art-iframe').srcdoc = art.code;
+};
+document.querySelectorAll('[data-artvp]').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('[data-artvp]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    $('#art-iframe').style.maxWidth = btn.dataset.artvp === '100%' ? '100%' : btn.dataset.artvp;
+  };
+});
+$('#btn-art-copy').onclick = () => {
+  const art = chatArtifacts[activeArtifactIdx];
+  if (!art) return;
+  navigator.clipboard.writeText(art.code);
+  showToast('Artifact copied to clipboard', 'ok');
+};
+$('#btn-art-download').onclick = () => {
+  const art = chatArtifacts[activeArtifactIdx];
+  if (!art) return;
+  const extMap = { html: 'html', svg: 'svg', css: 'css', javascript: 'js', js: 'js', mjs: 'mjs', python: 'py', py: 'py', rust: 'rs', rs: 'rs', json: 'json', sql: 'sql', sh: 'sh', bash: 'sh' };
+  const ext = extMap[art.lang] || 'txt';
+  const blob = new Blob([art.code], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `kiln-artifact.${ext}`; a.click();
+  showToast(`Downloaded kiln-artifact.${ext}`, 'ok');
+};
+$('#btn-art-run').onclick = async () => {
+  const art = chatArtifacts[activeArtifactIdx];
+  if (!art) return;
+  const out = $('#art-run-out');
+  const btn = $('#btn-art-run');
+  btn.disabled = true; btn.textContent = 'Running…';
+  out.style.display = 'block';
+  out.textContent = 'Executing in isolated Kiln Sandbox…';
+  try {
+    const res = await runSnippetInSandbox(art.lang, art.code);
+    const body = [res.stdout, res.stderr, res.error?.message].filter(Boolean).join('\n').trim() || '(no output)';
+    out.style.color = res.ok ? '#86efac' : '#fca5a5';
+    out.textContent = `[sandbox exit ${res.exit_code ?? (res.ok ? 0 : 1)} · ${res.duration_ms ?? 0}ms]\n${body}`;
+  } catch (e) {
+    out.style.color = '#fca5a5';
+    out.textContent = e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '▶ Run';
+  }
+};
+
+// ============ PROMPT LIBRARY & SLASH COMMANDS ============
+function openPromptLibrary() {
+  renderPromptLibraryList();
+  $('#dlg-prompts').showModal();
+}
+function renderPromptLibraryList() {
+  const list = $('#pl-list'); if (!list) return;
+  list.replaceChildren();
+  for (const p of allPromptTemplates()) {
+    const row = document.createElement('div');
+    row.className = 'cmd-item';
+    row.style.cssText = 'border:1px solid var(--border);background:var(--bg)';
+    const left = document.createElement('div');
+    left.style.cssText = 'min-width:0;flex:1';
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;align-items:center;gap:8px';
+    const cmd = document.createElement('code'); cmd.style.cssText = 'color:var(--fire-1);font-family:var(--mono);font-size:12px'; cmd.textContent = p.slash;
+    const ttl = document.createElement('strong'); ttl.style.fontSize = '13px'; ttl.textContent = p.title;
+    top.append(cmd, ttl);
+    const sub = document.createElement('div');
+    sub.style.cssText = 'font-size:11.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px';
+    sub.textContent = p.body;
+    left.append(top, sub);
+
+    const acts = document.createElement('div'); acts.className = 'row'; acts.style.gap = '4px';
+    const useBtn = document.createElement('button'); useBtn.className = 'btn sm'; useBtn.textContent = 'Insert';
+    useBtn.onclick = () => {
+      $('#prompt-input').value = p.body;
+      closeTopLayer($('#dlg-prompts'));
+      $('#prompt-input').focus();
+      updateContextMeter();
+    };
+    acts.appendChild(useBtn);
+    if (customPrompts.includes(p)) {
+      const del = document.createElement('button'); del.className = 'btn sm danger'; del.textContent = '×';
+      del.onclick = () => {
+        customPrompts = customPrompts.filter(x => x !== p);
+        saveCustomPrompts(); renderPromptLibraryList(); showToast('Template removed');
+      };
+      acts.appendChild(del);
+    }
+    row.append(left, acts);
+    list.appendChild(row);
+  }
+}
+$('#btn-prompts').onclick = openPromptLibrary;
+$('#btn-pl-add').onclick = () => {
+  let sl = ($('#pl-slash').value || '').trim();
+  const title = ($('#pl-title').value || '').trim();
+  const body = ($('#pl-body').value || '').trim();
+  if (!sl || !body) { showToast('Enter a /slash trigger and template body', 'err'); return; }
+  if (!sl.startsWith('/')) sl = '/' + sl;
+  customPrompts.unshift({ slash: sl, title: title || sl, body });
+  saveCustomPrompts();
+  $('#pl-slash').value = ''; $('#pl-title').value = ''; $('#pl-body').value = '';
+  renderPromptLibraryList();
+  showToast(`Saved ${sl} template`, 'ok');
+};
+
+function updateSlashMenu() {
+  const val = $('#prompt-input').value || '';
+  const menu = $('#slash-menu');
+  if (!val.startsWith('/') || val.includes('\n') || val.includes(' ')) {
+    menu.style.display = 'none';
+    return;
+  }
+  const q = val.toLowerCase();
+  const matches = allPromptTemplates().filter(p => p.slash.toLowerCase().startsWith(q) || p.title.toLowerCase().includes(q.slice(1)));
+  if (!matches.length) { menu.style.display = 'none'; return; }
+  slashSelIdx = Math.min(slashSelIdx, matches.length - 1);
+  menu.replaceChildren();
+  matches.forEach((p, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'slash-item' + (idx === slashSelIdx ? ' sel' : '');
+    const c = document.createElement('span'); c.className = 'sl-cmd'; c.textContent = p.slash;
+    const d = document.createElement('span'); d.className = 'sl-desc'; d.textContent = p.title;
+    b.append(c, d);
+    b.onclick = () => {
+      $('#prompt-input').value = p.body;
+      menu.style.display = 'none';
+      $('#prompt-input').focus();
+      updateContextMeter();
+    };
+    menu.appendChild(b);
+  });
+  menu.style.display = 'flex';
+}
+
+// ============ SIDEBAR GEMS & CONVERSATIONS (PIN + RENAME + DELETE) ============
 function renderSideGems() {
   const rail = $('#side-gem-rail'); rail.replaceChildren();
   const curGemId = currentChat().gemId;
@@ -21,7 +332,7 @@ function startChatWithGem(gem) {
   if (existingEmpty) {
     activeChatId = existingEmpty.id;
   } else {
-    const c = { id: 'c_' + Date.now(), title: `${gem.avatar || '🔥'} ${gem.name}`, gemId: gem.id, messages: [] };
+    const c = { id: 'c_' + Date.now(), title: `${gem.avatar || '🔥'} ${gem.name}`, gemId: gem.id, systemPrompt: '', pinned: false, messages: [] };
     chats.unshift(c); activeChatId = c.id; saveChats();
   }
   if (gem.model && allModels.some(m => m.name === gem.model && m.servable)) {
@@ -31,6 +342,7 @@ function startChatWithGem(gem) {
   $('#opt-max').value = gem.max_tokens > 0 ? String(gem.max_tokens) : '';
   $('#opt-think').checked = Boolean(gem.think);
   updateActiveGemBanner();
+  syncSystemPromptUI();
   renderSideGems(); renderChatList(); renderMessages();
   switchTab('chat');
 }
@@ -59,27 +371,72 @@ $('#btn-side-new-gem').onclick = () => { createNewGemDraft(); switchTab('gems');
 function renderChatList() {
   const q = ($('#chat-search').value || '').toLowerCase();
   const el = $('#chat-list'); el.replaceChildren();
-  for (const c of chats) {
+  const cnt = $('#chat-count'); if (cnt) cnt.textContent = String(chats.length);
+  const sorted = [...chats].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  for (const c of sorted) {
     if (q && !(c.title || '').toLowerCase().includes(q)) continue;
     const item = document.createElement('div');
-    item.className = 'chat-item' + (c.id === activeChatId ? ' active' : '');
-    const t = document.createElement('span'); t.className = 'title'; t.textContent = c.title || 'New Chat';
-    const d = document.createElement('button'); d.className = 'del'; d.textContent = '×'; d.title = 'Delete';
-    d.onclick = (e) => {
+    item.className = 'chat-item' + (c.id === activeChatId ? ' active' : '') + (c.pinned ? ' pinned' : '');
+    const t = document.createElement('span'); t.className = 'title';
+    t.textContent = (c.pinned ? '📌 ' : '') + (c.title || 'New Chat');
+    t.title = `${c.title || 'New Chat'} (${c.messages?.length || 0} msgs)`;
+
+    const acts = document.createElement('span'); acts.className = 'chat-acts';
+    const pinBtn = document.createElement('button');
+    pinBtn.className = 'ic-act' + (c.pinned ? ' pin-on' : '');
+    pinBtn.textContent = '📌'; pinBtn.title = c.pinned ? 'Unpin' : 'Pin to top';
+    pinBtn.onclick = (e) => { e.stopPropagation(); c.pinned = !c.pinned; saveChats(); renderChatList(); };
+
+    const renBtn = document.createElement('button');
+    renBtn.className = 'ic-act'; renBtn.textContent = '✎'; renBtn.title = 'Rename chat';
+    renBtn.onclick = (e) => {
+      e.stopPropagation();
+      const next = prompt('Rename conversation:', c.title || 'New Chat');
+      if (next && next.trim()) { c.title = next.trim().slice(0, 60); saveChats(); renderChatList(); }
+    };
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'ic-act del'; delBtn.textContent = '×'; delBtn.title = 'Delete';
+    delBtn.onclick = (e) => {
       e.stopPropagation();
       chats = chats.filter(x => x.id !== c.id);
       if (activeChatId === c.id) activeChatId = chats[0]?.id || null;
-      saveChats(); renderChatList(); renderMessages(); updateActiveGemBanner(); renderSideGems();
+      saveChats(); renderChatList(); renderMessages(); updateActiveGemBanner(); syncSystemPromptUI(); renderSideGems();
     };
-    item.onclick = () => { activeChatId = c.id; renderChatList(); renderMessages(); updateActiveGemBanner(); renderSideGems(); };
-    item.append(t, d); el.appendChild(item);
+    acts.append(pinBtn, renBtn, delBtn);
+
+    item.onclick = () => {
+      activeChatId = c.id;
+      $('#chat-layout').classList.remove('has-canvas');
+      $('#btn-toggle-canvas').classList.remove('active');
+      renderChatList(); renderMessages(); updateActiveGemBanner(); syncSystemPromptUI(); renderSideGems();
+    };
+    item.append(t, acts); el.appendChild(item);
   }
 }
 $('#chat-search').oninput = renderChatList;
 
+// Context Token Estimator
+function updateContextMeter() {
+  const c = currentChat();
+  const gem = activeGemForChat(c);
+  let chars = (c.systemPrompt || '').length + (gem?.instructions || '').length + ($('#prompt-input')?.value || '').length;
+  for (const m of c.messages || []) chars += (m.content || '').length;
+  const estTok = Math.round(chars / 3.8);
+  const maxCtx = 16384;
+  const pct = Math.min(100, (estTok / maxCtx) * 100);
+  const txt = $('#ctx-meter-txt');
+  const fill = $('#ctx-meter-fill');
+  if (txt) txt.textContent = estTok >= 1000 ? `~${(estTok / 1000).toFixed(1)}k tok` : `~${estTok} tok`;
+  if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+}
+
+// ============ MESSAGES RENDERING, FORK, EDIT & TTS ============
 function renderMessages() {
   const box = $('#messages'); const chat = currentChat(); const gem = activeGemForChat(chat);
   box.replaceChildren();
+  syncArtifactButton();
+  updateContextMeter();
   if (!chat.messages.length) {
     const hero = document.createElement('div'); hero.className = 'empty-hero';
     const av = document.createElement('div'); av.className = 'hero-avatar'; av.textContent = gem ? (gem.avatar || '🔥') : '🔥';
@@ -87,13 +444,13 @@ function renderMessages() {
     const p = document.createElement('p');
     p.textContent = gem
       ? (gem.tagline || 'Custom Kiln Gem') + (gem.knowledge?.length ? ` · ${gem.knowledge.length} knowledge file(s) attached` : '')
-      : 'Fast local AI server with Custom Gems, NVMe prefix KV cache, parallel batching, and OpenAI / Ollama / Anthropic APIs.';
+      : 'Ultra-fast local AI workbench with Split-Screen Live Canvas, Sandbox Code Execution, Custom Gems, and Multi-Agent Swarms.';
     const grid = document.createElement('div'); grid.className = 'starters';
     const prompts = (gem?.starters?.length ? gem.starters : [
-      'Write a fast Rust LRU cache with unit tests.',
+      'Build a sleek single-file interactive HTML/SVG synth visualizer I can open in Canvas.',
+      'Write a fast Python script to benchmark sorting algorithms and run it in the sandbox.',
       'Compare Apple Silicon unified memory vs discrete VRAM for MoE LLMs.',
-      'Build a single-file interactive SVG fire animation I can preview.',
-      'Create a 5-point plan to optimize an AI coding agent loop.'
+      'Design a resilient Rust async task queue with backpressure and unit tests.'
     ]);
     for (const pr of prompts) {
       const b = document.createElement('button'); b.className = 'starter'; b.textContent = pr;
@@ -104,7 +461,7 @@ function renderMessages() {
     if (!gem && allAgents.length) {
       const gemBar = document.createElement('div');
       gemBar.className = 'row wrap';
-      gemBar.style.cssText = 'justify-content:center;gap:6px;margin-top:16px';
+      gemBar.style.cssText = 'justify-content:center;gap:6px;margin-top:18px';
       for (const g of allAgents.slice(0, 6)) {
         const gp = document.createElement('button'); gp.className = 'btn sm';
         gp.textContent = `${g.avatar || '🔥'} ${g.name}`;
@@ -118,25 +475,69 @@ function renderMessages() {
   }
   chat.messages.forEach((m, idx) => box.appendChild(buildMsgEl(m, idx)));
   box.scrollTop = box.scrollHeight;
+  $('#btn-scroll-bottom').style.display = 'none';
+}
+
+function forkChatAt(idx) {
+  const c = currentChat();
+  const forked = {
+    id: 'c_' + Date.now(),
+    title: '⑂ ' + (c.title || 'Chat').replace(/^⑂\s*/, '').slice(0, 34),
+    gemId: c.gemId,
+    systemPrompt: c.systemPrompt || '',
+    pinned: false,
+    messages: c.messages.slice(0, idx + 1).map(m => ({ ...m })),
+  };
+  chats.unshift(forked);
+  activeChatId = forked.id;
+  saveChats();
+  renderChatList(); renderMessages(); updateActiveGemBanner(); syncSystemPromptUI();
+  showToast('Conversation forked at this turn', 'ok');
+}
+
+function toggleSpeakMessage(text, btn) {
+  if (!window.speechSynthesis) { showToast('Speech synthesis not supported in this browser', 'err'); return; }
+  if (activeTtsBtn === btn) {
+    window.speechSynthesis.cancel();
+    btn.textContent = '🔊';
+    activeTtsBtn = null;
+    return;
+  }
+  window.speechSynthesis.cancel();
+  if (activeTtsBtn) activeTtsBtn.textContent = '🔊';
+  const clean = String(text || '').replace(/```[\s\S]*?```/g, ' [code block] ').replace(/[#*_`>]/g, '');
+  const utt = new SpeechSynthesisUtterance(clean.slice(0, 4000));
+  utt.rate = 1.05;
+  utt.onend = utt.onerror = () => { if (activeTtsBtn === btn) { btn.textContent = '🔊'; activeTtsBtn = null; } };
+  activeTtsBtn = btn;
+  btn.textContent = '⏹';
+  window.speechSynthesis.speak(utt);
 }
 
 function buildMsgEl(m, idx) {
   const wrap = document.createElement('div'); wrap.className = 'msg ' + m.role;
   const role = document.createElement('div'); role.className = 'msg-role';
+  const av = document.createElement('span'); av.className = 'msg-av';
+  av.textContent = m.role === 'user' ? '👤' : '🔥';
   const roleLbl = document.createElement('span');
   roleLbl.textContent = m.role === 'user' ? 'You' : (m.sender || m.model || 'Kiln');
-  role.appendChild(roleLbl);
-  if (m.role === 'user' && typeof idx === 'number') {
-    const ed = document.createElement('button'); ed.className = 'btn sm';
-    ed.style.cssText = 'padding:1px 7px;font-size:10.5px;text-transform:none;letter-spacing:0';
-    ed.textContent = 'Edit';
-    ed.onclick = () => {
-      const chat = currentChat();
-      $('#prompt-input').value = m.content || '';
-      chat.messages = chat.messages.slice(0, idx);
-      saveChats(); renderMessages(); $('#prompt-input').focus();
-    };
-    role.appendChild(ed);
+  if (m.role === 'user') {
+    if (typeof idx === 'number') {
+      const ed = document.createElement('button'); ed.className = 'btn sm';
+      ed.style.cssText = 'padding:1px 7px;font-size:10.5px;text-transform:none;letter-spacing:0';
+      ed.textContent = '✎ Edit';
+      ed.onclick = () => {
+        const chat = currentChat();
+        $('#prompt-input').value = m.content || '';
+        chat.messages = chat.messages.slice(0, idx);
+        saveChats(); renderMessages(); $('#prompt-input').focus();
+      };
+      role.append(ed, roleLbl, av);
+    } else {
+      role.append(roleLbl, av);
+    }
+  } else {
+    role.append(av, roleLbl);
   }
   const bubble = document.createElement('div'); bubble.className = 'bubble';
 
@@ -165,16 +566,23 @@ function buildMsgEl(m, idx) {
         [m.hud.tps ? m.hud.tps.toFixed(1) + ' tok/s' : null, 'fast'],
         [m.hud.ttft != null ? 'TTFT ' + m.hud.ttft + 'ms' : null, ''],
         [m.hud.eval_n ? m.hud.eval_n + ' tok' : null, ''],
-        [m.hud.cache_pct != null ? 'KV cache ' + m.hud.cache_pct.toFixed(0) + '%' : null, m.hud.cache_pct >= 50 ? 'hit' : ''],
+        [m.hud.cache_pct != null ? 'KV ' + m.hud.cache_pct.toFixed(0) + '%' : null, m.hud.cache_pct >= 50 ? 'hit' : ''],
       ];
       for (const [txt, cls] of chips) {
         if (!txt) continue;
         const c = document.createElement('span'); c.className = 'hud-chip ' + cls; c.textContent = txt; hud.appendChild(c);
       }
       const acts = document.createElement('span'); acts.className = 'hud-act';
+      const tts = document.createElement('button'); tts.className = 'btn sm'; tts.textContent = '🔊'; tts.title = 'Read aloud';
+      tts.onclick = () => toggleSpeakMessage(m.content || '', tts);
       const cp = document.createElement('button'); cp.className = 'btn sm'; cp.textContent = 'Copy';
-      cp.onclick = () => { navigator.clipboard.writeText(m.content || ''); cp.textContent = '✓'; setTimeout(() => cp.textContent = 'Copy', 1000); };
-      acts.appendChild(cp);
+      cp.onclick = () => { navigator.clipboard.writeText(m.content || ''); cp.textContent = '✓'; showToast('Reply copied', 'ok'); setTimeout(() => cp.textContent = 'Copy', 1000); };
+      acts.append(tts, cp);
+      if (typeof idx === 'number') {
+        const fk = document.createElement('button'); fk.className = 'btn sm'; fk.textContent = '⑂ Fork'; fk.title = 'Branch a new chat from this point';
+        fk.onclick = () => forkChatAt(idx);
+        acts.appendChild(fk);
+      }
       if (typeof idx === 'number' && idx === currentChat().messages.length - 1) {
         const rg = document.createElement('button'); rg.className = 'btn sm'; rg.textContent = '↻ Regen';
         rg.onclick = () => regenerateLast();
@@ -189,6 +597,17 @@ function buildMsgEl(m, idx) {
   wrap.append(role, bubble);
   return wrap;
 }
+
+// Jump to bottom floating pill
+$('#messages').addEventListener('scroll', () => {
+  const box = $('#messages');
+  const away = box.scrollHeight - box.scrollTop - box.clientHeight > 180;
+  $('#btn-scroll-bottom').style.display = away ? 'inline-flex' : 'none';
+});
+$('#btn-scroll-bottom').onclick = () => {
+  const box = $('#messages');
+  box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+};
 
 // Sampling quick-presets in Chat composer
 document.querySelectorAll('.preset-pill').forEach(btn => {
@@ -205,6 +624,22 @@ async function sendMessage(overrideText) {
   const model = $('#model-select').value;
   if ((!text && !pendingAttachments.length) || !model || abortCtrl) return;
 
+  // Special /swarm <task> slash action launches the Sandboxed Swarm directly!
+  if (overrideText == null && text.startsWith('/swarm ')) {
+    const swarmTask = text.slice(7).trim();
+    if (swarmTask) {
+      input.value = '';
+      $('#slash-menu').style.display = 'none';
+      $('#swarm-task').value = swarmTask;
+      if ($('#swarm-sandbox-mode')) $('#swarm-sandbox-mode').checked = true;
+      switchTab('swarm');
+      showToast('Launching Sandboxed Swarm…', 'ok');
+      $('#btn-run-swarm').click();
+      return;
+    }
+  }
+
+  $('#slash-menu').style.display = 'none';
   const chat = currentChat();
   const gem = activeGemForChat(chat);
   let displayContent = text;
@@ -228,8 +663,9 @@ async function sendMessage(overrideText) {
   }
 
   if (overrideText == null) {
-    input.value = ''; input.style.height = 'auto';
-    if (chat.messages.length === 0) chat.title = (gem ? `${gem.avatar} ` : '') + (text || 'Attachment').slice(0, 38);
+    input.value = '';
+    if (!CSS.supports('field-sizing', 'content')) input.style.height = 'auto';
+    if (chat.messages.length === 0) chat.title = (gem ? `${gem.avatar} ` : '') + (text || 'Attachment').slice(0, 40);
     chat.messages.push({ role: 'user', content: displayContent.trim(), apiContent: apiUserContent });
   }
 
@@ -246,14 +682,18 @@ async function sendMessage(overrideText) {
   $('#btn-send').style.display = 'none'; $('#btn-stop-gen').style.display = 'inline-flex';
 
   const apiMsgs = [];
+  const sysParts = [];
   if (gem) {
     let sys = (gem.instructions || '').trim();
     if (gem.knowledge?.length) {
       sys += '\n\n## Attached Reference Knowledge\nUse the following documents as ground truth:\n';
       for (const doc of gem.knowledge) sys += `\n### File: ${doc.name}\n\`\`\`\n${doc.content}\n\`\`\`\n`;
     }
-    if (sys) apiMsgs.push({ role: 'system', content: sys });
+    if (sys) sysParts.push(sys);
   }
+  if ((chat.systemPrompt || '').trim()) sysParts.push(chat.systemPrompt.trim());
+  if (sysParts.length) apiMsgs.push({ role: 'system', content: sysParts.join('\n\n') });
+
   for (const m of chat.messages.slice(0, -1)) {
     apiMsgs.push({ role: m.role, content: m.apiContent ?? m.content });
   }
@@ -318,26 +758,76 @@ function regenerateLast() {
 
 $('#btn-send').onclick = () => sendMessage();
 $('#btn-stop-gen').onclick = () => { if (abortCtrl) abortCtrl.abort(); };
+
+// IME-safe Enter-to-submit + Slash menu keyboard navigation
 $('#prompt-input').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  const menu = $('#slash-menu');
+  const menuOpen = menu && menu.style.display !== 'none';
+  if (menuOpen) {
+    const items = menu.querySelectorAll('.slash-item');
+    if (e.key === 'ArrowDown') { e.preventDefault(); slashSelIdx = (slashSelIdx + 1) % items.length; updateSlashMenu(); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); slashSelIdx = (slashSelIdx - 1 + items.length) % items.length; updateSlashMenu(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); menu.style.display = 'none'; return; }
+    if ((e.key === 'Tab' || e.key === 'Enter') && items[slashSelIdx]) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      items[slashSelIdx].click();
+      return;
+    }
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    if (e.isComposing || e.keyCode === 229) return;
+    sendMessage();
+  }
 });
+
+// Progressive enhancement: only run JS scrollHeight resize if CSS `field-sizing: content` is unsupported
+const supportsFieldSizing = window.CSS?.supports?.('field-sizing', 'content');
 $('#prompt-input').addEventListener('input', (e) => {
-  e.target.style.height = 'auto'; e.target.style.height = Math.min(180, e.target.scrollHeight) + 'px';
+  if (!supportsFieldSizing) {
+    e.target.style.height = 'auto';
+    e.target.style.height = Math.min(190, e.target.scrollHeight) + 'px';
+  }
+  slashSelIdx = 0;
+  updateSlashMenu();
+  updateContextMeter();
 });
+
 $('#btn-new-chat').onclick = () => {
   const curGem = currentChat().gemId;
-  const c = { id: 'c_' + Date.now(), title: 'New Chat', gemId: curGem, messages: [] };
+  const c = { id: 'c_' + Date.now(), title: 'New Chat', gemId: curGem, systemPrompt: '', pinned: false, messages: [] };
   chats.unshift(c); activeChatId = c.id; saveChats();
-  renderChatList(); renderMessages(); updateActiveGemBanner();
+  $('#chat-layout').classList.remove('has-canvas');
+  $('#btn-toggle-canvas').classList.remove('active');
+  renderChatList(); renderMessages(); updateActiveGemBanner(); syncSystemPromptUI();
+  $('#prompt-input').focus();
 };
+
 $('#btn-export-chat').onclick = () => {
   const c = currentChat();
   const md = `# ${c.title}\n\n` + c.messages.map(m => `## ${m.role === 'user' ? 'You' : (m.sender || m.model)}\n\n${m.content}`).join('\n\n---\n\n');
   const blob = new Blob([md], { type: 'text/markdown' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'kiln-chat.md'; a.click();
+  showToast('Exported kiln-chat.md', 'ok');
 };
 
-// Attachments
+// Attachments: File Picker + Drag-and-Drop + Clipboard Image Paste
+async function ingestAttachedFiles(fileList) {
+  let added = 0;
+  for (const f of fileList) {
+    if (f.type.startsWith('image/')) {
+      const dataUrl = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+      pendingAttachments.push({ kind: 'image', name: f.name || 'pasted-image.png', dataUrl });
+      added++;
+    } else {
+      pendingAttachments.push({ kind: 'text', name: f.name, content: await f.text() });
+      added++;
+    }
+  }
+  if (added) { renderAttachBar(); showToast(`Attached ${added} file(s)`, 'ok'); }
+}
+
 function renderAttachBar() {
   const bar = $('#attach-bar'); bar.replaceChildren();
   pendingAttachments.forEach((a, i) => {
@@ -350,24 +840,40 @@ function renderAttachBar() {
 }
 $('#btn-attach').onclick = () => $('#chat-file-input').click();
 $('#chat-file-input').onchange = async (e) => {
-  for (const f of e.target.files) {
-    if (f.type.startsWith('image/')) {
-      const dataUrl = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
-      pendingAttachments.push({ kind: 'image', name: f.name, dataUrl });
-    } else {
-      pendingAttachments.push({ kind: 'text', name: f.name, content: await f.text() });
-    }
-  }
-  e.target.value = ''; renderAttachBar();
+  await ingestAttachedFiles(e.target.files);
+  e.target.value = '';
 };
+$('#prompt-input').addEventListener('paste', async (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const imgFiles = items.filter(it => it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+  if (imgFiles.length) {
+    e.preventDefault();
+    await ingestAttachedFiles(imgFiles);
+  }
+});
+(function initChatDragDrop() {
+  const dz = $('#chat-drop-zone'), ov = $('#chat-drop-overlay');
+  if (!dz || !ov) return;
+  let depth = 0;
+  dz.addEventListener('dragenter', (e) => { e.preventDefault(); depth++; ov.classList.add('show'); });
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); });
+  dz.addEventListener('dragleave', (e) => { e.preventDefault(); depth = Math.max(0, depth - 1); if (!depth) ov.classList.remove('show'); });
+  dz.addEventListener('drop', async (e) => {
+    e.preventDefault(); depth = 0; ov.classList.remove('show');
+    if (e.dataTransfer?.files?.length) await ingestAttachedFiles(e.dataTransfer.files);
+  });
+})();
 
 // Voice input
 $('#btn-voice').onclick = () => {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { alert('Web Speech recognition is not available in this browser.'); return; }
+  if (!SR) { showToast('Web Speech recognition is not available in this browser', 'err'); return; }
   const rec = new SR(); rec.lang = 'en-US';
   $('#btn-voice').textContent = '🔴';
-  rec.onresult = (ev) => { $('#prompt-input').value += (ev.results[0][0].transcript + ' '); };
+  rec.onresult = (ev) => { $('#prompt-input').value += (ev.results[0][0].transcript + ' '); updateContextMeter(); };
   rec.onend = () => { $('#btn-voice').textContent = '🎙'; };
   rec.start();
 };
+
+syncSystemPromptUI();
+updateContextMeter();

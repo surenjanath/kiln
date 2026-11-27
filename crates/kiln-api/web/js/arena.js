@@ -42,5 +42,5 @@ $('#btn-arena-run').onclick = async () => {
   } finally { btn.disabled = false; btn.textContent = 'Compare Live'; refreshStatus(); }
 };
 $('#arena-prompt').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); $('#btn-arena-run').click(); }
+  if (e.key === 'Enter') { e.preventDefault(); if (e.isComposing || e.keyCode === 229) return; $('#btn-arena-run').click(); }
 });

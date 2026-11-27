@@ -167,7 +167,7 @@ $('#btn-gem-generate').onclick = async () => {
   }
 };
 $('#g-gen-prompt').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); $('#btn-gem-generate').click(); }
+  if (e.key === 'Enter') { e.preventDefault(); if (e.isComposing || e.keyCode === 229) return; $('#btn-gem-generate').click(); }
 });
 
 $('#btn-gem-save').onclick = async () => {
@@ -194,18 +194,18 @@ $('#btn-gem-copy-id').onclick = () => {
   const b = $('#btn-gem-copy-id'); b.textContent = 'Copied!'; setTimeout(() => b.textContent = 'Copy API Model', 1200);
 };
 $('#btn-gem-warm').onclick = async () => {
-  if (!editingGem?.id) { alert('Save your Gem first to pre-warm its NVMe prefix cache.'); return; }
+  if (!editingGem?.id) { showToast('Save your Gem first to pre-warm its NVMe prefix cache.', 'err'); return; }
   const b = $('#btn-gem-warm'); b.disabled = true; b.textContent = 'Warming…';
   try {
     const r = await fetch(originUrl + '/kiln/agents/' + encodeURIComponent(editingGem.id) + '/warm', { method: 'POST' }).then(x => x.json());
-    b.textContent = `Cached (${r.warm_ms || 0}ms)`; setTimeout(() => b.textContent = 'Warm NVMe Cache', 1800);
+    b.textContent = `Cached (${r.warm_ms || 0}ms)`; showToast(`Gem NVMe KV cached (${r.warm_ms || 0}ms)`, 'ok'); setTimeout(() => b.textContent = 'Warm NVMe Cache', 1800);
   } finally { b.disabled = false; }
 };
 
 // ✨ Enhance Instructions (standalone prompt polisher)
 $('#btn-gem-enhance').onclick = async () => {
   const draft = $('#g-instructions').value.trim() || $('#g-tagline').value.trim();
-  if (!draft) { alert('Write a brief draft sentence first, then click Enhance!'); return; }
+  if (!draft) { showToast('Write a brief draft sentence first, then click Enhance!', 'err'); return; }
   const b = $('#btn-gem-enhance'); b.disabled = true; b.textContent = 'Enhancing…';
   try {
     const r = await fetch(originUrl + '/kiln/agents/enhance', {

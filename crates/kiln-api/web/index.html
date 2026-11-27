@@ -27,17 +27,17 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.4.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.7.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
     <nav class="tabs" role="tablist">
-      <button class="tab" role="tab" aria-selected="true" data-tab="chat">Chat</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="gems">Gems / Agents</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="swarm">Swarm</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="arena">Arena</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="dash">Dashboard</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="about">About</button>
+      <button class="tab" role="tab" aria-selected="true" data-tab="chat">💬 Chat</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="gems">✨ Gems</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="swarm">⚡ Swarm</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="arena">⚔️ Arena</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="dash">📊 Dashboard</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="about">ℹ️ About</button>
     </nav>
 
     <div class="top-right">
@@ -48,13 +48,13 @@
     </div>
   </header>
 
-  <!-- TAB 1: CHAT -->
+  <!-- TAB 1: PRO CHAT STUDIO + LIVE ARTIFACT CANVAS -->
   <section class="view active" id="view-chat">
-    <div class="chat-layout">
-      <aside class="sidebar">
+    <div class="chat-layout" id="chat-layout">
+      <aside class="sidebar" id="chat-sidebar">
         <div class="row">
           <button class="btn fire" style="flex:1" id="btn-new-chat">+ New Chat</button>
-          <button class="btn sm" id="btn-export-chat" title="Export conversation as Markdown">Export</button>
+          <button class="btn sm" id="btn-export-chat" title="Export conversation as Markdown">⬇ .md</button>
         </div>
 
         <div class="side-sec-title">
@@ -65,13 +65,19 @@
 
         <div class="side-sec-title" style="margin-top:4px">
           <span>Conversations</span>
+          <span id="chat-count" style="font-family:var(--mono);font-size:10.5px">0</span>
         </div>
-        <input class="input" id="chat-search" placeholder="Filter chats…" style="padding:5px 8px;font-size:12px">
+        <input class="input" id="chat-search" placeholder="Search chats… (⌘K)" style="padding:6px 9px;font-size:12px">
         <div class="chat-list scroller" id="chat-list"></div>
       </aside>
 
-      <main class="chat-main">
+      <main class="chat-main" id="chat-drop-zone">
+        <div class="chat-drop-overlay" id="chat-drop-overlay">
+          <div class="drop-card">📎 Drop code, text, JSON, CSV, or images to attach to this chat</div>
+        </div>
+
         <div class="model-bar">
+          <button class="btn sm icon-btn" id="btn-toggle-sidebar" title="Toggle Sidebar (Cmd+B)">☰</button>
           <div class="active-gem-banner" id="active-gem-banner">
             <span id="ag-avatar">🔥</span>
             <strong id="ag-name">Gem</strong>
@@ -79,40 +85,95 @@
             <button class="btn sm" id="btn-ag-clear" title="Switch back to raw model chat">×</button>
           </div>
           <select class="input" id="model-select" aria-label="Model"></select>
-          <button class="btn sm" id="btn-warm">Warm / Load</button>
+          <button class="btn sm" id="btn-warm">Warm</button>
           <button class="btn sm danger" id="btn-unload">Unload</button>
+          <button class="btn sm" id="btn-toggle-sys" title="Custom System Prompt for this chat">⚙️ System</button>
+          <button class="btn sm" id="btn-toggle-canvas" title="Toggle Live Artifact &amp; Code Canvas" style="display:none">🎨 Canvas (<span id="art-count">0</span>)</button>
           <span class="model-meta" id="model-meta"></span>
         </div>
 
-        <div class="messages scroller" id="messages"></div>
+        <div class="sys-drawer" id="chat-sys-bar" style="display:none">
+          <div class="row between" style="margin-bottom:5px">
+            <span style="font-size:11.5px;font-weight:600;color:var(--fire-1)">⚙️ Per-Chat System Prompt <span style="color:var(--text-muted);font-weight:400">(prepended to every turn in this chat)</span></span>
+            <button class="btn sm" id="btn-sys-clear">Clear</button>
+          </div>
+          <textarea class="input scroller" id="chat-sys-input" rows="2" style="width:100%;font-size:12.5px" placeholder="e.g. You are a concise senior Rust engineer. Always reply with clean code and benchmarks."></textarea>
+        </div>
+
+        <div class="messages-wrap">
+          <div class="messages scroller" id="messages"></div>
+          <button class="jump-bottom" id="btn-scroll-bottom" title="Jump to latest message" style="display:none">↓ Latest</button>
+        </div>
 
         <div class="composer">
           <div class="composer-inner">
+            <div class="slash-menu scroller" id="slash-menu" style="display:none" role="listbox" aria-label="Slash commands and prompt templates"></div>
             <div class="attach-bar" id="attach-bar"></div>
             <div class="composer-box">
               <input type="file" id="chat-file-input" multiple hidden>
-              <button class="btn sm" id="btn-attach" title="Attach code, text, CSV, JSON, or image">+</button>
-              <button class="btn sm" id="btn-voice" title="Voice input (Web Speech)">🎙</button>
-              <textarea id="prompt-input" rows="1" placeholder="Message Kiln or your active Gem… (Enter to send, Shift+Enter for newline)"></textarea>
-              <button class="btn fire" id="btn-send">Send</button>
-              <button class="btn danger" id="btn-stop-gen" style="display:none">Stop</button>
+              <button class="btn sm icon-btn" id="btn-attach" title="Attach file or image (or drag &amp; drop / paste image)">📎</button>
+              <button class="btn sm icon-btn" id="btn-prompts" title="Prompt Library &amp; Slash Commands (type /)">📚</button>
+              <button class="btn sm icon-btn" id="btn-voice" title="Voice input (Web Speech)">🎙</button>
+              <label for="prompt-input" class="sr-only">Chat message</label>
+              <textarea id="prompt-input" rows="1" placeholder="Message Kiln, type / for prompt templates, or paste an image… (Enter to send)"></textarea>
+              <button class="btn fire" id="btn-send">Send ↑</button>
+              <button class="btn danger" id="btn-stop-gen" style="display:none">■ Stop</button>
             </div>
             <div class="composer-opts">
-              <div class="row wrap">
+              <div class="row wrap" style="gap:7px">
                 <label class="toggle"><input type="checkbox" id="opt-think"> Reasoning</label>
                 <div class="row" style="gap:4px">
                   <button type="button" class="preset-pill" data-temp="0.1">Precise</button>
                   <button type="button" class="preset-pill active" data-temp="0.4">Balanced</button>
                   <button type="button" class="preset-pill" data-temp="0.85">Creative</button>
                 </div>
-                <label class="toggle">Temp <input class="input" id="opt-temp" type="number" step="0.1" min="0" max="2" value="0.4" style="width:54px;padding:2px 6px;font-size:12px"></label>
-                <label class="toggle" title="Leave blank or 0 for Auto (full slot context — never cuts off at 2048)">Max <input class="input" id="opt-max" type="number" step="512" min="0" max="65536" value="" placeholder="Auto" style="width:72px;padding:2px 6px;font-size:12px"></label>
+                <label class="toggle">Temp <input class="input" id="opt-temp" type="number" step="0.1" min="0" max="2" value="0.4" style="width:52px;padding:2px 6px;font-size:12px"></label>
+                <label class="toggle" title="Leave blank or 0 for Auto (full slot context)">Max <input class="input" id="opt-max" type="number" step="512" min="0" max="65536" value="" placeholder="Auto" style="width:68px;padding:2px 6px;font-size:12px"></label>
               </div>
-              <span id="live-speed" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span>
+              <div class="row" style="gap:10px">
+                <div class="ctx-meter" title="Estimated conversation tokens vs active slot context">
+                  <span id="ctx-meter-txt">0 tok</span>
+                  <span class="ctx-bar"><i id="ctx-meter-fill" style="width:0%"></i></span>
+                </div>
+                <span id="live-speed" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span>
+              </div>
             </div>
           </div>
         </div>
       </main>
+
+      <!-- SPLIT-SCREEN LIVE ARTIFACT & CODE CANVAS -->
+      <aside class="artifact-pane" id="artifact-pane" aria-label="Live Artifact Canvas">
+        <div class="art-head">
+          <div class="row" style="min-width:0;flex:1;gap:6px">
+            <span style="font-size:14px">🎨</span>
+            <select class="input" id="art-select" style="flex:1;min-width:0;padding:4px 26px 4px 8px;font-size:12px;font-family:var(--mono)"></select>
+          </div>
+          <div class="row" style="gap:4px">
+            <button class="btn sm active" id="btn-art-mode-preview">Preview</button>
+            <button class="btn sm" id="btn-art-mode-code">Code</button>
+            <button class="btn sm magic" id="btn-art-run" title="Execute code inside an isolated Kiln Sandbox">▶ Run</button>
+            <button class="btn sm" id="btn-art-download" title="Download artifact file">⬇</button>
+            <button class="btn sm" id="btn-art-copy" title="Copy artifact code">📋</button>
+            <button class="btn sm" id="btn-art-close" title="Close Canvas">×</button>
+          </div>
+        </div>
+        <div class="art-vp-bar" id="art-vp-bar">
+          <div class="row" style="gap:4px">
+            <button type="button" class="btn sm active" data-artvp="100%">Desktop</button>
+            <button type="button" class="btn sm" data-artvp="768px">Tablet</button>
+            <button type="button" class="btn sm" data-artvp="390px">Mobile</button>
+          </div>
+          <button type="button" class="btn sm" id="btn-art-reload">↻ Reload</button>
+        </div>
+        <div class="art-body">
+          <div class="art-preview-wrap" id="art-preview-wrap">
+            <iframe id="art-iframe" sandbox="allow-scripts" title="Artifact Live Preview"></iframe>
+          </div>
+          <pre class="art-code scroller" id="art-code-wrap" style="display:none"><code id="art-code-view"></code></pre>
+          <div class="art-run-out scroller" id="art-run-out" style="display:none"></div>
+        </div>
+      </aside>
     </div>
   </section>
 
@@ -280,7 +341,15 @@
         </div>
 
         <div class="card">
-          <h2><span>Give the Swarm a Real Task</span><span id="swarm-model-hint" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono)"></span></h2>
+          <h2>
+            <span>Give the Swarm a Real Task</span>
+            <div class="row wrap" style="gap:8px">
+              <select class="input" id="sb-history-select" style="font-family:var(--mono);font-size:11.5px;padding:3px 26px 3px 8px;max-width:230px" title="Reopen a previously created Swarm Sandbox">
+                <option value="">📂 Recent Sandboxes…</option>
+              </select>
+              <span id="swarm-model-hint" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono)"></span>
+            </div>
+          </h2>
           <div class="row wrap" style="margin-bottom:10px;gap:10px">
             <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:185px;font-family:var(--mono)"></select></label>
             <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:185px;font-family:var(--mono)"></select></label>
@@ -574,22 +643,43 @@
 </div>
 
 <!-- Sandboxed HTML/SVG Live Preview Dialog -->
-<dialog id="dlg-preview">
+<dialog id="dlg-preview" closedby="any" aria-label="Live Sandboxed Preview">
   <div class="row between" style="margin-bottom:10px">
     <strong>Live Sandboxed Preview</strong>
-    <button class="btn sm" onclick="document.getElementById('dlg-preview').close()">Close</button>
+    <button class="btn sm" onclick="closeTopLayer(document.getElementById('dlg-preview'))">Close</button>
   </div>
   <iframe id="preview-iframe" sandbox="allow-scripts" style="width:100%;height:420px;border:1px solid var(--border);border-radius:10px;background:#fff"></iframe>
 </dialog>
 
+<!-- Prompt Library & Slash Templates Dialog -->
+<dialog id="dlg-prompts" closedby="any" aria-label="Prompt Library" style="max-width:720px">
+  <div class="row between" style="margin-bottom:12px">
+    <strong>📚 Prompt Library &amp; Slash Commands (type <code style="font-family:var(--mono)">/</code> in chat)</strong>
+    <button class="btn sm" onclick="closeTopLayer(document.getElementById('dlg-prompts'))">Close</button>
+  </div>
+  <div class="grid-2" style="grid-template-columns:1fr 1fr;margin-bottom:12px">
+    <div class="field"><label>Slash Trigger</label><input class="input" id="pl-slash" placeholder="e.g. /audit"></div>
+    <div class="field"><label>Title</label><input class="input" id="pl-title" placeholder="e.g. Security Code Audit"></div>
+  </div>
+  <div class="field" style="margin-bottom:10px">
+    <label>Prompt Template</label>
+    <textarea class="input" id="pl-body" rows="3" placeholder="Write a reusable prompt template…"></textarea>
+  </div>
+  <div class="row between" style="margin-bottom:12px">
+    <span style="font-size:11.5px;color:var(--text-muted)">Saved locally in browser storage; click any template below to insert into Chat.</span>
+    <button class="btn fire sm" id="btn-pl-add">+ Save Template</button>
+  </div>
+  <div id="pl-list" class="scroller" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:6px"></div>
+</dialog>
+
 <!-- Color Theme & Studio Preferences Dialog -->
-<dialog id="dlg-theme">
+<dialog id="dlg-theme" closedby="any" aria-label="Appearance and Studio Settings">
   <div class="row between" style="margin-bottom:14px">
     <strong>🎨 Appearance &amp; Studio Settings</strong>
-    <button class="btn sm" onclick="document.getElementById('dlg-theme').close()">Close</button>
+    <button class="btn sm" onclick="closeTopLayer(document.getElementById('dlg-theme'))">Close</button>
   </div>
   <div class="field" style="margin-bottom:14px">
-    <label>Color Theme</label>
+    <label>Color Theme (8 Curated Palettes)</label>
     <div class="theme-grid" id="theme-grid"></div>
   </div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
@@ -614,12 +704,12 @@
 </dialog>
 
 <!-- Per-Model Performance Tuner & Auto-Benchmark Dialog -->
-<dialog id="dlg-tune" style="max-width:780px">
+<dialog id="dlg-tune" closedby="any" aria-label="Tune Model" style="max-width:780px">
   <div class="row between wrap" style="margin-bottom:12px">
     <strong id="tune-title">Tune Model</strong>
     <div class="row">
       <button class="btn magic sm" id="btn-tune-bench" title="Measure real tok/s across f16/q8_0/q4_0 & Flash Attention for this model">⚡ Benchmark Settings</button>
-      <button class="btn sm" onclick="document.getElementById('dlg-tune').close()">Close</button>
+      <button class="btn sm" onclick="closeTopLayer(document.getElementById('dlg-tune'))">Close</button>
     </div>
   </div>
 
@@ -669,12 +759,14 @@
 </dialog>
 
 <!-- Cmd+K Quick Switcher -->
-<dialog id="dlg-cmdk">
+<dialog id="dlg-cmdk" closedby="any" aria-label="Quick Switcher">
   <div class="row" style="margin-bottom:10px">
-    <input class="input" id="cmdk-input" style="flex:1" placeholder="Jump to a Gem, Model, Theme, or Tab… (Esc to close)">
+    <input class="input" id="cmdk-input" style="flex:1" placeholder="Jump to a Gem, Model, Prompt, Theme, Shortcut, or Tab… (Esc to close)">
   </div>
   <div id="cmdk-list" class="scroller" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:4px"></div>
 </dialog>
+
+<div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
 <script src="/assets/js/core.js"></script>
 <script src="/assets/js/chat.js"></script>

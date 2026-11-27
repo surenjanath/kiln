@@ -1,6 +1,6 @@
 'use strict';
 
-// ============ CORE STATE, THEMES, MARKDOWN & STREAMING ============
+// ============ CORE STATE, 8 THEMES, TOASTS, DIALOGS, SYNTAX HIGHLIGHTING & STREAMING ============
 const $ = (s) => document.querySelector(s);
 const originUrl = location.origin;
 
@@ -20,17 +20,86 @@ let previewMsgs = [];
 let pendingAttachments = [];
 let abortCtrl = null;
 let tuningModel = null;
+let chatScratchSandboxId = null;
 
-function saveChats() { localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats.slice(0, 50))); }
+function saveChats() { localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats.slice(0, 60))); }
 function currentChat() {
   let c = chats.find(x => x.id === activeChatId);
   if (!c) {
-    c = { id: 'c_' + Date.now(), title: 'New Chat', gemId: null, messages: [] };
+    c = { id: 'c_' + Date.now(), title: 'New Chat', gemId: null, systemPrompt: '', pinned: false, messages: [] };
     chats.unshift(c); activeChatId = c.id; saveChats();
   }
   return c;
 }
 function activeGemForChat(chat) { return chat.gemId ? allAgents.find(a => a.id === chat.gemId) || null : null; }
+
+// Non-intrusive Toast Notification Stack
+function showToast(msg, kind = '') {
+  const stack = $('#toast-stack');
+  if (!stack) return;
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.textContent = msg;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity .18s ease';
+    setTimeout(() => el.remove(), 200);
+  }, 2400);
+}
+
+// Modern Top-Layer Dialog Exit Animation + Light-Dismiss Fallback
+let _supportsDisplayTransition;
+function canTransitionDisplay() {
+  if (_supportsDisplayTransition !== undefined) return _supportsDisplayTransition;
+  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) return false;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  _supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return _supportsDisplayTransition;
+}
+function supportsTopLayerExit() {
+  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+}
+async function closeTopLayer(dlg) {
+  if (!dlg || !dlg.open) return;
+  if (!supportsTopLayerExit()) {
+    dlg.setAttribute('data-closing', '');
+    const anims = dlg.getAnimations ? dlg.getAnimations({ subtree: true }) : [];
+    if (anims.length > 0) {
+      await Promise.race([
+        Promise.allSettled(anims.map(a => a.finished)),
+        new Promise(r => setTimeout(r, 320)),
+      ]);
+    }
+    if (!dlg.hasAttribute('data-closing')) return;
+    dlg.removeAttribute('data-closing');
+  }
+  dlg.close();
+}
+
+(function initDialogEnhancements() {
+  document.querySelectorAll('dialog').forEach(dlg => {
+    dlg.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      closeTopLayer(dlg);
+    });
+    // Fallback for browsers without declarative <dialog closedby="any">
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      dlg.addEventListener('click', (ev) => {
+        if (ev.target !== dlg) return;
+        const rect = dlg.getBoundingClientRect();
+        const inside = rect.top <= ev.clientY && ev.clientY <= rect.top + rect.height
+          && rect.left <= ev.clientX && ev.clientX <= rect.left + rect.width;
+        if (!inside) closeTopLayer(dlg);
+      });
+    }
+  });
+})();
 
 // Tab switcher
 function switchTab(name) {
@@ -40,16 +109,18 @@ function switchTab(name) {
   if (el) el.classList.add('active');
   if (name === 'dash') { refreshDashboard(); refreshDoctor(); }
   if (name === 'gems') renderGemsGallery();
-  if (name === 'swarm') renderSwarmDiagram();
+  if (name === 'swarm') { renderSwarmDiagram(); if (typeof refreshSandboxHistory === 'function') refreshSandboxHistory(); }
   if (name === 'about') refreshAbout();
 }
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 $('#hdr-ver').onclick = () => switchTab('about');
 
-// 6 Color Themes & Studio Preferences
+// 8 Curated Color Themes & Studio Preferences
 const THEMES = [
   { id: 'fire', name: 'Obsidian Fire', desc: 'Warm dark & ember', sw: 'linear-gradient(135deg,#ffd166,#ff6b2b,#1c1714)', scheme: 'dark' },
   { id: 'indigo', name: 'Midnight Indigo', desc: 'Deep navy & violet', sw: 'linear-gradient(135deg,#a78bfa,#6366f1,#090b14)', scheme: 'dark' },
+  { id: 'slate', name: 'Tokyo Slate', desc: 'Deep slate & electric cyan', sw: 'linear-gradient(135deg,#67e8f9,#06b6d4,#080d14)', scheme: 'dark' },
+  { id: 'rose', name: 'Rose Quartz', desc: 'Velvet plum & crimson', sw: 'linear-gradient(135deg,#fda4af,#f43f5e,#12090e)', scheme: 'dark' },
   { id: 'emerald', name: 'Emerald Terminal', desc: 'Carbon & matrix green', sw: 'linear-gradient(135deg,#6ee7b7,#10b981,#060d0a)', scheme: 'dark' },
   { id: 'amber', name: 'Solar Amber', desc: 'Espresso & gold honey', sw: 'linear-gradient(135deg,#fde68a,#f59e0b,#100c07)', scheme: 'dark' },
   { id: 'nord', name: 'Nord Frost', desc: 'Arctic slate & ice', sw: 'linear-gradient(135deg,#88c0d0,#5e81ac,#12161f)', scheme: 'dark' },
@@ -87,7 +158,7 @@ function renderThemeGrid() {
     const n = document.createElement('div'); n.style.cssText = 'font-weight:600;font-size:13px'; n.textContent = t.name;
     const d = document.createElement('div'); d.style.cssText = 'font-size:11px;color:var(--text-muted)'; d.textContent = t.desc;
     info.append(n, d); btn.append(sw, info);
-    btn.onclick = () => applyTheme(t.id);
+    btn.onclick = () => { applyTheme(t.id); showToast(`Theme: ${t.name}`, 'ok'); };
     grid.appendChild(btn);
   }
 }
@@ -102,7 +173,106 @@ $('#pref-swarm-max').onchange = (e) => {
 applyTheme(activeTheme);
 applyPreferences();
 
-// XSS-Safe Rich Markdown Renderer (zero raw innerHTML on untrusted model output)
+// Pure-DOM Lightweight Syntax Highlighter (ZERO innerHTML — 100% XSS-safe!)
+const SYN_KW = new Set([
+  'function', 'const', 'let', 'var', 'return', 'if', 'else', 'for', 'while', 'async', 'await', 'try', 'catch', 'throw', 'new', 'class', 'import', 'export', 'from', 'default', 'switch', 'case', 'break', 'continue', 'true', 'false', 'null', 'undefined',
+  'fn', 'pub', 'struct', 'enum', 'impl', 'match', 'use', 'mod', 'mut', 'ref', 'self', 'Self', 'where', 'trait', 'type', 'loop', 'in', 'as', 'Some', 'None', 'Ok', 'Err',
+  'def', 'elif', 'lambda', 'with', 'yield', 'pass', 'raise', 'True', 'False', 'None', 'and', 'or', 'not', 'is',
+  'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'GROUP', 'ORDER', 'BY', 'LIMIT', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE', 'CREATE', 'TABLE', 'AS', 'AND', 'OR',
+]);
+
+function highlightCodeSafe(codeEl, code, lang) {
+  codeEl.replaceChildren();
+  const src = String(code || '');
+  if (!src || src.length > 48000) { codeEl.textContent = src; return; }
+  const l = (lang || '').toLowerCase();
+  const tokenRe = l === 'html' || l === 'xml' || l === 'svg'
+    ? /(<!--[\s\S]*?-->|<\/?[a-zA-Z0-9:-]+|"[^"\n]*"|'[^'\n]*')/g
+    : /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b(?=\s*\()|\b[A-Za-z_]\w*\b)/g;
+
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(src)) !== null) {
+    if (m.index > last) frag.appendChild(document.createTextNode(src.slice(last, m.index)));
+    const tok = m[0];
+    let cls = '';
+    if (tok.startsWith('//') || tok.startsWith('/*') || tok.startsWith('<!--') || (tok.startsWith('#') && !['css', 'html', 'svg'].includes(l))) {
+      cls = 'tok-com';
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) {
+      cls = 'tok-str';
+    } else if (tok.startsWith('<')) {
+      cls = 'tok-tag';
+    } else if (/^\d/.test(tok)) {
+      cls = 'tok-num';
+    } else if (SYN_KW.has(tok)) {
+      cls = 'tok-kw';
+    } else if (src[m.index + tok.length] === '(' && !['html', 'xml', 'svg'].includes(l)) {
+      cls = 'tok-fn';
+    }
+    if (cls) {
+      const sp = document.createElement('span');
+      sp.className = cls;
+      sp.textContent = tok;
+      frag.appendChild(sp);
+    } else {
+      frag.appendChild(document.createTextNode(tok));
+    }
+    last = m.index + tok.length;
+  }
+  if (last < src.length) frag.appendChild(document.createTextNode(src.slice(last)));
+  codeEl.appendChild(frag);
+}
+
+// Execute a code snippet inside an isolated Kiln Sandbox
+async function runSnippetInSandbox(lang, code) {
+  if (!chatScratchSandboxId) {
+    const r = await fetch(originUrl + '/kiln/sandbox', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'chat-run' }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    chatScratchSandboxId = (await r.json()).id;
+  }
+  const l = (lang || '').toLowerCase();
+  let filename = 'snippet.txt';
+  let command = '';
+  if (['js', 'javascript', 'mjs'].includes(l)) {
+    filename = 'snippet.mjs'; command = 'node snippet.mjs';
+  } else if (['py', 'python'].includes(l)) {
+    filename = 'snippet.py'; command = 'python3 snippet.py';
+  } else if (['sh', 'bash', 'zsh', 'shell'].includes(l)) {
+    filename = 'snippet.sh'; command = 'sh snippet.sh';
+  } else if (['html', 'svg'].includes(l)) {
+    filename = l === 'svg' ? 'index.svg' : 'index.html';
+    await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(chatScratchSandboxId)}/file`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: filename, content: code }),
+    });
+    const vr = await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(chatScratchSandboxId)}/verify`, { method: 'POST' });
+    const rep = await vr.json();
+    return {
+      ok: Boolean(rep.passed),
+      exit_code: rep.passed ? 0 : 1,
+      duration_ms: 0,
+      stdout: (rep.checks || []).map(c => `${c.ok ? '✓' : '✗'} ${c.name}: ${c.detail}`).join('\n'),
+      stderr: '',
+    };
+  } else {
+    throw new Error(`Direct sandbox execution supports js, python, sh, and html/svg (got "${l || 'text'}")`);
+  }
+  await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(chatScratchSandboxId)}/file`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: filename, content: code }),
+  });
+  const er = await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(chatScratchSandboxId)}/exec`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command, timeout_secs: 20 }),
+  });
+  return await er.json();
+}
+
+// XSS-Safe Rich Markdown Renderer with Syntax Highlighting, Live Canvas & Inline Sandbox Run
 function renderMarkdownSafe(container, text) {
   container.replaceChildren();
   const root = document.createElement('div');
@@ -117,18 +287,52 @@ function renderMarkdownSafe(container, text) {
       const wrap = document.createElement('div'); wrap.className = 'code-wrap';
       const head = document.createElement('div'); head.className = 'code-head';
       const lbl = document.createElement('span'); lbl.textContent = lang || 'code';
-      const acts = document.createElement('div'); acts.className = 'row';
-      if (lang === 'html' || lang === 'svg') {
+      const acts = document.createElement('div'); acts.className = 'row'; acts.style.gap = '4px';
+
+      const isRunnable = ['js', 'javascript', 'mjs', 'py', 'python', 'sh', 'bash', 'shell'].includes(lang);
+      const isWeb = lang === 'html' || lang === 'svg';
+
+      if (typeof openArtifactCanvas === 'function' && (isWeb || code.length >= 60)) {
+        const cv = document.createElement('button'); cv.className = 'btn sm'; cv.textContent = '✨ Canvas';
+        cv.title = 'Open side-by-side in Live Artifact Canvas';
+        cv.onclick = () => openArtifactCanvas({ lang: lang || 'txt', code, title: `${lang || 'code'} artifact` });
+        acts.appendChild(cv);
+      }
+      if (isWeb) {
         const pv = document.createElement('button'); pv.className = 'btn sm'; pv.textContent = 'Preview';
         pv.onclick = () => { $('#preview-iframe').srcdoc = code; $('#dlg-preview').showModal(); };
         acts.appendChild(pv);
       }
+      if (isRunnable) {
+        const rn = document.createElement('button'); rn.className = 'btn sm magic'; rn.textContent = '▶ Run';
+        rn.title = 'Execute inside an isolated Kiln Sandbox';
+        rn.onclick = async () => {
+          rn.disabled = true; rn.textContent = 'Running…';
+          let outBox = wrap.querySelector('.code-run-out');
+          if (!outBox) { outBox = document.createElement('div'); outBox.className = 'code-run-out scroller'; wrap.appendChild(outBox); }
+          outBox.classList.remove('err');
+          outBox.textContent = 'Executing in isolated Kiln Sandbox…';
+          try {
+            const res = await runSnippetInSandbox(lang, code);
+            outBox.classList.toggle('err', !res.ok);
+            const body = [res.stdout, res.stderr, res.error?.message].filter(Boolean).join('\n').trim() || '(no output)';
+            outBox.textContent = `[exit ${res.exit_code ?? (res.ok ? 0 : 1)} · ${res.duration_ms ?? 0}ms]\n${body}`;
+          } catch (e) {
+            outBox.classList.add('err');
+            outBox.textContent = 'Sandbox error: ' + e.message;
+          } finally {
+            rn.disabled = false; rn.textContent = '▶ Run';
+          }
+        };
+        acts.appendChild(rn);
+      }
       const cp = document.createElement('button'); cp.className = 'btn sm'; cp.textContent = 'Copy';
-      cp.onclick = () => { navigator.clipboard.writeText(code); cp.textContent = 'Copied!'; setTimeout(() => cp.textContent = 'Copy', 1200); };
+      cp.onclick = () => { navigator.clipboard.writeText(code); cp.textContent = '✓'; showToast('Code copied', 'ok'); setTimeout(() => cp.textContent = 'Copy', 1200); };
       acts.appendChild(cp);
       head.append(lbl, acts);
       const pre = document.createElement('pre');
-      const ce = document.createElement('code'); ce.textContent = code;
+      const ce = document.createElement('code');
+      highlightCodeSafe(ce, code, lang);
       pre.appendChild(ce); wrap.append(head, pre); root.appendChild(wrap);
     } else if (blk.trim()) {
       const lines = blk.split('\n');
@@ -202,7 +406,7 @@ function appendInlineSafe(parent, text) {
   }
 }
 
-// Core streaming helper (throttled ~90ms for 60fps UI; omits max_tokens when 0/blank so answers never clip at 2048!)
+// Core streaming helper (throttled ~90ms for 60fps UI; tracks tool-call streaming too!)
 async function streamCompletion({ model, messages, tools, temperature, max_tokens, think, signal, onUpdate }) {
   const t0 = performance.now();
   let ttft = null, chunks = 0, content = '', thinking = '', timings = null, lastEmit = 0;
@@ -279,7 +483,7 @@ async function streamCompletion({ model, messages, tools, temperature, max_token
   return { content, thinking, toolCalls: Object.values(toolCallsMap), hud };
 }
 
-// Cmd+K Quick Switcher
+// Cmd+K Quick Switcher & Global Keyboard Shortcuts
 function openCmdK() {
   $('#cmdk-input').value = ''; renderCmdK(''); $('#dlg-cmdk').showModal(); $('#cmdk-input').focus();
 }
@@ -289,24 +493,33 @@ function renderCmdK(q) {
   const items = [
     ...allAgents.map(g => ({ label: `${g.avatar} Gem: ${g.name}`, sub: g.tagline, run: () => startChatWithGem(g) })),
     ...allModels.filter(m => m.servable).map(m => ({ label: `Model: ${m.name}`, sub: `${(m.size / 1e9).toFixed(1)} GB`, run: () => { $('#model-select').value = m.name; updateModelMeta(); switchTab('chat'); } })),
-    { label: '🎨 Appearance & Color Themes', sub: 'Switch between 6 dark & light themes', run: () => { renderThemeGrid(); applyPreferences(); $('#dlg-theme').showModal(); } },
-    { label: 'Tab: Gems / Custom Agents Studio', sub: 'Generate, customize & test agents', run: () => switchTab('gems') },
-    { label: 'Tab: Orchestrator Swarm & Live Diagram', sub: '1 Orchestrator → 1–4 parallel workers', run: () => switchTab('swarm') },
-    { label: 'Tab: Arena Side-by-Side Compare', sub: 'Compare 2 models or Gems', run: () => switchTab('arena') },
-    { label: 'Tab: Dashboard, Doctor & HF Hub', sub: 'Metrics, auto-detect & HF search', run: () => switchTab('dash') },
-    { label: 'Tab: About Kiln & Version Info', sub: 'Build stamp, machine specs & updates', run: () => switchTab('about') },
+    { label: '➕ New Chat (⌘N)', sub: 'Start a fresh conversation', run: () => { switchTab('chat'); $('#btn-new-chat').click(); } },
+    { label: '📚 Prompt Library & Slash Commands', sub: 'Manage reusable / templates', run: () => { switchTab('chat'); if (typeof openPromptLibrary === 'function') openPromptLibrary(); } },
+    { label: '☰ Toggle Chat Sidebar (⌘B)', sub: 'Focus mode vs conversation sidebar', run: () => { switchTab('chat'); $('#btn-toggle-sidebar')?.click(); } },
+    { label: '🎨 Appearance & 8 Color Themes', sub: 'Switch between dark & light themes', run: () => { renderThemeGrid(); applyPreferences(); $('#dlg-theme').showModal(); } },
+    { label: 'Tab: ✨ Gems / Custom Agents Studio', sub: 'Generate, customize & test agents', run: () => switchTab('gems') },
+    { label: 'Tab: ⚡ Sandboxed Swarm & Live Diagram', sub: '1 Orchestrator → 1–4 code-executing workers', run: () => switchTab('swarm') },
+    { label: 'Tab: ⚔️ Arena Side-by-Side Compare', sub: 'Compare 2 models or Gems', run: () => switchTab('arena') },
+    { label: 'Tab: 📊 Dashboard, Doctor & Auto-Bench', sub: 'Metrics, auto-detect & model tuning', run: () => switchTab('dash') },
+    { label: 'Tab: ℹ️ About Kiln & Version Info', sub: 'Build stamp, machine specs & updates', run: () => switchTab('about') },
   ];
   for (const it of items.filter(x => !qq || x.label.toLowerCase().includes(qq) || (x.sub || '').toLowerCase().includes(qq))) {
     const row = document.createElement('div'); row.className = 'cmd-item';
     const a = document.createElement('strong'); a.textContent = it.label;
     const b = document.createElement('span'); b.style.cssText = 'font-size:12px;color:var(--text-muted)'; b.textContent = it.sub || '';
     row.append(a, b);
-    row.onclick = () => { $('#dlg-cmdk').close(); it.run(); };
+    row.onclick = () => { closeTopLayer($('#dlg-cmdk')); it.run(); };
     list.appendChild(row);
   }
 }
 $('#btn-cmdk').onclick = openCmdK;
 $('#cmdk-input').oninput = (e) => renderCmdK(e.target.value);
 window.addEventListener('keydown', (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmdK(); }
+  const mod = e.metaKey || e.ctrlKey;
+  if (!mod) return;
+  const k = e.key.toLowerCase();
+  if (k === 'k') { e.preventDefault(); openCmdK(); }
+  else if (k === 'b' && $('#view-chat')?.classList.contains('active')) { e.preventDefault(); $('#btn-toggle-sidebar')?.click(); }
+  else if (k === 'n' && $('#view-chat')?.classList.contains('active') && document.activeElement?.tagName !== 'TEXTAREA' && document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); $('#btn-new-chat')?.click(); }
+  else if (k === '.') { if (abortCtrl) { e.preventDefault(); abortCtrl.abort(); showToast('Generation stopped'); } }
 });
