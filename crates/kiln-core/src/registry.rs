@@ -319,7 +319,11 @@ pub fn split_shard(fname: &str) -> Option<(u32, u32)> {
 }
 
 fn file_model_name(dir: &Path, p: &Path) -> String {
-    let rel = p.strip_prefix(dir).unwrap_or(p).to_string_lossy();
+    let rel = p
+        .strip_prefix(dir)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/");
     let stem = rel.strip_suffix(".gguf").unwrap_or(&rel);
     let stem = match split_shard(&format!("{stem}.gguf")) {
         Some((_, total)) => stem
