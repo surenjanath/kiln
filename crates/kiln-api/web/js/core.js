@@ -243,7 +243,10 @@ async function streamCompletion({ model, messages, tools, temperature, max_token
             const cur = toolCallsMap[idx] || { id: tc.id || ('call_' + idx), name: '', arguments: '' };
             if (tc.id) cur.id = tc.id;
             if (tc.function?.name) cur.name += tc.function.name;
-            if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+            if (tc.function?.arguments) {
+              cur.arguments += tc.function.arguments;
+              chunks++;
+            }
             toolCallsMap[idx] = cur;
           }
         }
@@ -251,7 +254,15 @@ async function streamCompletion({ model, messages, tools, temperature, max_token
         if (onUpdate && (now - lastEmit >= 90 || chunks <= 2)) {
           lastEmit = now;
           const sec = Math.max(0.05, (now - t0) / 1000);
-          onUpdate({ content, thinking, liveTps: chunks / sec });
+          const tcs = Object.values(toolCallsMap);
+          const activeTc = tcs.length ? tcs[tcs.length - 1] : null;
+          onUpdate({
+            content,
+            thinking,
+            liveTps: chunks / sec,
+            toolName: activeTc?.name || '',
+            toolBytes: activeTc?.arguments?.length || 0,
+          });
         }
       }
       if (ev.timings) timings = ev.timings;

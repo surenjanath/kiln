@@ -244,45 +244,117 @@
     </div>
   </section>
 
-  <!-- TAB 3: UNIFIED ORCHESTRATOR SWARM STUDIO + LIVE DIAGRAM -->
+  <!-- TAB 3: UNIFIED SANDBOXED ORCHESTRATOR SWARM STUDIO + LIVE DIAGRAM -->
   <section class="view" id="view-swarm">
     <div class="page scroller">
       <div class="page-inner">
         <div class="paper">
           <div class="paper-head">
             <div>
-              <h1>Orchestrator Swarm Studio</h1>
-              <div class="sub">1 Orchestrator decomposes your task → prefills shared KV cache once → spawns up to 4 parallel workers → synthesizes one deliverable</div>
+              <h1>Orchestrator Swarm Studio &amp; Code Sandbox</h1>
+              <div class="sub">1 Orchestrator → Shared KV → 1–4 Parallel Sandbox Workers (write &amp; run code) → Automated QA Verifier → Live Preview</div>
             </div>
-            <div class="row wrap">
+            <div class="row wrap" style="gap:10px">
+              <div class="timer-pill" id="swarm-timer-pill" title="Live Swarm Stopwatch">
+                <span class="timer-dot"></span>
+                <span class="timer-lbl">TIMER</span>
+                <span id="swarm-timer-val">00:00.0</span>
+              </div>
               <span id="swarm-stats" style="font-family:var(--mono);font-size:12px;color:var(--fire-1)"></span>
             </div>
           </div>
           <div class="livebar" id="swarm-livebar">
             <span><span class="dot live"></span> IDLE — Ready for a task</span>
           </div>
+          <div class="phase-strip" id="swarm-phases"></div>
           <div class="fig" id="swarm-diagram"></div>
-          <div class="fig-cap"><b>Live Swarm Flow.</b> Every box reflects actual execution: Orchestrator planning (fire), Shared KV Cache prefill/restore (emerald), Parallel GPU Workers 1–N (fire), and Final Synthesis (cyan).</div>
+          <div class="fig-cap">
+            <b>Live Sandboxed Swarm Flow.</b>
+            <span class="leg"><i style="background:var(--fire-2)"></i>Prompt/Tokens</span>
+            <span class="leg"><i style="background:var(--ok)"></i>Shared KV / Pass</span>
+            <span class="leg"><i style="background:#fbbf24"></i>File I/O</span>
+            <span class="leg"><i style="background:#a78bfa"></i>Exec &amp; Tests</span>
+            <span class="leg"><i style="background:var(--info)"></i>Live Output</span>
+            · Click any Worker or Sandbox node to inspect.
+          </div>
         </div>
 
         <div class="card">
           <h2><span>Give the Swarm a Real Task</span><span id="swarm-model-hint" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono)"></span></h2>
           <div class="row wrap" style="margin-bottom:10px;gap:10px">
-            <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:190px;font-family:var(--mono)"></select></label>
-            <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:190px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:185px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:185px;font-family:var(--mono)"></select></label>
             <label class="row" style="font-size:12.5px">Max Workers
-              <select class="input" id="swarm-max-workers" style="width:74px;font-family:var(--mono)">
+              <select class="input" id="swarm-max-workers" style="width:70px;font-family:var(--mono)">
                 <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
               </select>
             </label>
-            <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Final Answer</label>
+            <label class="toggle" style="font-size:12.5px" title="Gives workers an isolated workspace to write files, run commands/tests, and preview websites live"><input type="checkbox" id="swarm-sandbox-mode" checked> 🧪 Code Sandbox &amp; Tests</label>
+            <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Report</label>
           </div>
-          <textarea class="input" id="swarm-task" rows="3" style="width:100%;font-size:13.5px" placeholder="Describe a real task for the Orchestrator to split across parallel workers…"></textarea>
+          <textarea class="input" id="swarm-task" rows="3" style="width:100%;font-size:13.5px" placeholder="Describe a task — e.g. Build a sleek modern website and fully test it in the sandbox…"></textarea>
           <div class="row between wrap" style="margin-top:10px;gap:8px">
             <div class="row wrap" id="swarm-examples" style="gap:6px"></div>
             <div class="row">
               <button class="btn danger" id="btn-stop-swarm" style="display:none">Stop Swarm</button>
               <button class="btn fire" id="btn-run-swarm">▶ Run Orchestrator Swarm</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- LIVE SANDBOX WORKSPACE PANEL -->
+        <div class="card" id="swarm-sandbox-card" style="display:none;border-color:color-mix(in srgb,var(--info) 45%,var(--border-hi))">
+          <h2>
+            <span>🧪 Live Sandbox Workspace <code id="sb-meta-id" style="font-family:var(--mono);font-size:11.5px;color:var(--info);margin-left:6px"></code></span>
+            <div class="row wrap" style="gap:6px">
+              <button class="btn sm" id="btn-sb-verify">✓ Run Tests</button>
+              <button class="btn sm" id="btn-sb-reload">↻ Reload</button>
+              <button class="btn sm" id="btn-sb-open">↗ Open Tab</button>
+            </div>
+          </h2>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--text-muted);margin:-4px 0 10px" id="sb-meta-path"></div>
+          <div class="verify-strip" id="sb-verify-strip" style="display:none"></div>
+
+          <div class="sb-tabs">
+            <button type="button" class="sb-tab active" data-sbtab="preview">🌐 Live Preview</button>
+            <button type="button" class="sb-tab" data-sbtab="files">📁 Files (<span id="sb-file-count">0</span>)</button>
+            <button type="button" class="sb-tab" data-sbtab="terminal">💻 Terminal &amp; Tool Log (<span id="sb-term-count">0</span>)</button>
+          </div>
+
+          <div class="sb-pane active" id="sb-pane-preview">
+            <div class="row between wrap" style="margin-bottom:8px;gap:6px">
+              <div class="row" style="gap:4px">
+                <button type="button" class="btn sm active" data-vp="100%">Desktop</button>
+                <button type="button" class="btn sm" data-vp="768px">Tablet</button>
+                <button type="button" class="btn sm" data-vp="390px">Mobile</button>
+              </div>
+              <span style="font-size:11.5px;color:var(--text-muted)">Served live from the isolated sandbox with full CSS/JS asset support</span>
+            </div>
+            <div class="sb-iframe-wrap">
+              <iframe id="sb-preview-iframe" title="Live Sandbox Website Preview"></iframe>
+            </div>
+          </div>
+
+          <div class="sb-pane" id="sb-pane-files">
+            <div class="sb-files-grid">
+              <div class="sb-file-list scroller" id="sb-file-list"></div>
+              <div class="sb-code-wrap">
+                <div class="code-head">
+                  <span id="sb-code-title">Select a file</span>
+                  <button type="button" class="btn sm" id="btn-sb-copy-file">Copy</button>
+                </div>
+                <pre class="scroller"><code id="sb-code-view"></code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="sb-pane" id="sb-pane-terminal">
+            <div class="sb-term scroller" id="sb-terminal-log">
+              <div style="color:var(--text-muted);font-size:12px">Waiting for sandbox file writes and commands…</div>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <input class="input" id="sb-cmd-input" style="flex:1;font-family:var(--mono);font-size:12.5px" placeholder="Run a command inside this sandbox (e.g. ls -la, node test.mjs, node --check app.js)…">
+              <button type="button" class="btn sm fire" id="btn-sb-cmd-run">Run</button>
             </div>
           </div>
         </div>
@@ -607,6 +679,7 @@
 <script src="/assets/js/core.js"></script>
 <script src="/assets/js/chat.js"></script>
 <script src="/assets/js/gems.js"></script>
+<script src="/assets/js/swarm_diagram.js"></script>
 <script src="/assets/js/swarm.js"></script>
 <script src="/assets/js/arena.js"></script>
 <script src="/assets/js/dashboard.js"></script>

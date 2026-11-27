@@ -10,6 +10,7 @@ pub mod anthropic;
 pub mod bench_tune;
 pub mod doctor;
 pub mod ollama;
+pub mod sandbox;
 pub mod think;
 pub mod version;
 pub mod web_assets;
@@ -263,6 +264,28 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/config", get(agents_api::get_config))
         .route("/kiln/config/model", put(agents_api::update_model_config))
         .route("/kiln/benchmark/tune", post(bench_tune::benchmark_tune))
+        .route(
+            "/kiln/sandbox",
+            get(sandbox::list_sandboxes).post(sandbox::create_sandbox),
+        )
+        .route(
+            "/kiln/sandbox/{id}",
+            axum::routing::delete(sandbox::delete_sandbox),
+        )
+        .route("/kiln/sandbox/{id}/files", get(sandbox::list_files))
+        .route(
+            "/kiln/sandbox/{id}/file",
+            get(sandbox::read_file).post(sandbox::write_file),
+        )
+        .route("/kiln/sandbox/{id}/exec", post(sandbox::exec_command))
+        .route("/kiln/sandbox/{id}/verify", post(sandbox::run_verify))
+        .route("/kiln/sandbox/{id}/tool", post(sandbox::dispatch_tool))
+        .route("/kiln/sandbox/{id}/preview", get(sandbox::preview_index))
+        .route("/kiln/sandbox/{id}/preview/", get(sandbox::preview_index))
+        .route(
+            "/kiln/sandbox/{id}/preview/{*path}",
+            get(sandbox::preview_asset),
+        )
         .route("/kiln/hf/search", get(agents_api::hf_search))
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(MAX_BODY))
