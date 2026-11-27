@@ -7,6 +7,7 @@
 
 pub mod agents_api;
 pub mod anthropic;
+pub mod bench_tune;
 pub mod doctor;
 pub mod ollama;
 pub mod think;
@@ -261,6 +262,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/tools/execute", post(agents_api::run_tool))
         .route("/kiln/config", get(agents_api::get_config))
         .route("/kiln/config/model", put(agents_api::update_model_config))
+        .route("/kiln/benchmark/tune", post(bench_tune::benchmark_tune))
         .route("/kiln/hf/search", get(agents_api::hf_search))
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(MAX_BODY))

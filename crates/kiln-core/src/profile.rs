@@ -105,12 +105,11 @@ pub fn choose(meta: &Metadata, model: &Model, ov: &ModelOverride, budget: u64) -
         }
     }
     // Choose KV cache quantization automatically based on architecture physics:
-    // - MoE / large (>=18 GiB) models: default to q8_0 KV (saves 4–6 GB RAM with <1% speed impact).
-    // - Dense models (<18 GiB): default to native f16 KV when it fits in budget (eliminates
-    //   22–32% Metal q8_0 KV dequant overhead across 32–48 dense attention layers), automatically
-    //   degrading f16 -> q8_0 -> q4_0 only when memory is tight.
+    // - MoE / large (>=14 GiB) models: default to q8_0 KV (saves 3.5–6 GB RAM and is faster on 27B+ SSM/MoE).
+    // - Small/medium dense models (<14 GiB): default to native f16 KV when it fits in budget (eliminates
+    //   22–32% Metal q8_0 KV dequant overhead), degrading f16 -> q8_0 -> q4_0 only when memory is tight.
     let can_quant_kv = !embedding && meta.supports_quantized_kv();
-    let prefer_q8_kv = can_quant_kv && (is_moe || weights >= 18 * GIB);
+    let prefer_q8_kv = can_quant_kv && (is_moe || weights >= 14 * GIB);
     let mut kv_type = ov.kv_type.clone().unwrap_or_else(|| {
         if prefer_q8_kv {
             "q8_0".into()

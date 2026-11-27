@@ -199,10 +199,12 @@ function renderDashboard(st, reqs, cache) {
   });
 }
 
-// Per-Model Tuner
+// Per-Model Tuner & Live Auto-Benchmark
 async function openModelTuner(name) {
   tuningModel = name;
   $('#tune-title').textContent = `Tune Profile — ${name}`;
+  $('#tune-bench-box').style.display = 'none';
+  $('#tune-bench-body').replaceChildren();
   const cfg = await fetch(originUrl + '/kiln/config').then(x => x.json());
   const ov = cfg.config?.models?.[name] || {};
   $('#t-parallel').value = ov.parallel ?? '';
@@ -211,13 +213,91 @@ async function openModelTuner(name) {
   $('#t-spec').value = ov.spec_type ?? '';
   $('#t-rea').value = ov.reasoning ?? '';
   $('#t-draft').value = ov.draft_model ?? '';
+  $('#t-extra').value = (ov.extra_args || []).join(' ');
   $('#dlg-tune').showModal();
 }
 $('#btn-tune-auto').onclick = () => {
   $('#t-parallel').value = ''; $('#t-ctx').value = ''; $('#t-kv').value = '';
-  $('#t-spec').value = ''; $('#t-rea').value = ''; $('#t-draft').value = '';
+  $('#t-spec').value = ''; $('#t-rea').value = ''; $('#t-draft').value = ''; $('#t-extra').value = '';
+};
+$('#btn-tune-bench').onclick = async () => {
+  if (!tuningModel) return;
+  const btn = $('#btn-tune-bench');
+  const box = $('#tune-bench-box');
+  const st = $('#tune-bench-status');
+  const tm = $('#tune-bench-time');
+  const ins = $('#tune-bench-insight');
+  const body = $('#tune-bench-body');
+  btn.disabled = true; btn.textContent = 'Benchmarking…';
+  box.style.display = 'block';
+  st.textContent = `Benchmarking ${tuningModel} across f16 / q8_0 / q4_0 & Flash Attention…`;
+  tm.textContent = 'measuring real GPU tok/s…';
+  ins.textContent = 'Unloading idle models for clean GPU bandwidth measurement…';
+  body.replaceChildren();
+  try {
+    const r = await fetch(originUrl + '/kiln/benchmark/tune', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: tuningModel })
+    }).then(x => x.json());
+    if (r.error) throw new Error(r.error.message || 'Benchmark failed');
+    const list = r.results || [];
+    st.textContent = `Benchmark Complete — ${list.length} Profiles Ranked by Decode Speed`;
+    tm.textContent = `${((r.elapsed_ms || 0) / 1000).toFixed(1)}s`;
+    ins.textContent = r.insight || '';
+    const maxTg = Math.max(1, ...list.map(x => x.tg_tps || 0));
+    body.replaceChildren();
+    for (const row of list) {
+      const tr = document.createElement('tr');
+      const td1 = document.createElement('td');
+      const titleDiv = document.createElement('div'); titleDiv.style.fontWeight = '600';
+      titleDiv.textContent = row.label + (row.winner ? '  🏆 Fastest' : '');
+      if (row.winner) titleDiv.style.color = 'var(--ok)';
+      const noteDiv = document.createElement('div'); noteDiv.style.cssText = 'font-size:11px;color:var(--text-muted)'; noteDiv.textContent = row.note;
+      td1.append(titleDiv, noteDiv);
+
+      const td2 = document.createElement('td'); td2.className = 'mono nowrap';
+      const val = document.createElement('div'); val.style.cssText = 'font-weight:700;color:var(--fire-1)'; val.textContent = `${row.tg_tps.toFixed(1)} tok/s`;
+      const bar = document.createElement('div'); bar.style.cssText = 'height:5px;width:92px;background:var(--bg-elev);border-radius:99px;overflow:hidden;margin-top:3px';
+      const fill = document.createElement('div'); fill.style.cssText = `height:100%;width:${Math.round((row.tg_tps / maxTg) * 100)}%;background:${row.winner ? 'var(--ok)' : 'var(--fire-2)'}`;
+      bar.appendChild(fill); td2.append(val, bar);
+
+      const td3 = document.createElement('td'); td3.className = 'mono nowrap'; td3.textContent = `${row.pp_tps.toFixed(0)} tok/s`;
+      const td4 = document.createElement('td'); td4.className = 'mono nowrap'; td4.textContent = `${row.est_gb.toFixed(1)} GB`;
+
+      const td5 = document.createElement('td'); td5.className = 'nowrap';
+      const selBtn = document.createElement('button');
+      selBtn.className = 'btn sm' + (row.winner ? ' fire' : '');
+      selBtn.textContent = 'Use Settings';
+      selBtn.onclick = () => {
+        const s = row.settings || {};
+        $('#t-parallel').value = s.parallel ?? '';
+        $('#t-ctx').value = s.ctx_per_slot ?? '';
+        $('#t-kv').value = s.kv_type ?? '';
+        $('#t-spec').value = s.spec_type ?? '';
+        $('#t-rea').value = s.reasoning ?? '';
+        $('#t-extra').value = (s.extra_args || []).join(' ');
+        body.querySelectorAll('tr').forEach(x => x.style.background = '');
+        tr.style.background = 'color-mix(in srgb, var(--ok) 12%, transparent)';
+        selBtn.textContent = 'Selected ✓';
+        setTimeout(() => selBtn.textContent = 'Use Settings', 1600);
+      };
+      td5.appendChild(selBtn);
+      tr.append(td1, td2, td3, td4, td5);
+      body.appendChild(tr);
+    }
+    if (!list.length) {
+      const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 5;
+      td.textContent = 'No benchmark results returned.'; tr.appendChild(td); body.appendChild(tr);
+    }
+  } catch (e) {
+    st.textContent = 'Benchmark error: ' + e.message;
+    tm.textContent = '';
+  } finally {
+    btn.disabled = false; btn.textContent = '⚡ Benchmark Settings';
+  }
 };
 $('#btn-tune-save').onclick = async () => {
+  const extraStr = ($('#t-extra').value || '').trim();
   const payload = {
     model: tuningModel,
     parallel: $('#t-parallel').value ? parseInt($('#t-parallel').value, 10) : null,
@@ -226,6 +306,7 @@ $('#btn-tune-save').onclick = async () => {
     spec_type: $('#t-spec').value || null,
     reasoning: $('#t-rea').value || null,
     draft_model: $('#t-draft').value.trim() || null,
+    extra_args: extraStr ? extraStr.split(/\s+/).filter(Boolean) : [],
     restart: $('#t-restart').checked,
   };
   await fetch(originUrl + '/kiln/config/model', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });

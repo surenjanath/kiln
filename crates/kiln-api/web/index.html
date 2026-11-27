@@ -541,18 +541,37 @@
   </div>
 </dialog>
 
-<!-- Per-Model Performance Tuner Dialog -->
-<dialog id="dlg-tune">
-  <div class="row between" style="margin-bottom:12px">
+<!-- Per-Model Performance Tuner & Auto-Benchmark Dialog -->
+<dialog id="dlg-tune" style="max-width:780px">
+  <div class="row between wrap" style="margin-bottom:12px">
     <strong id="tune-title">Tune Model</strong>
-    <button class="btn sm" onclick="document.getElementById('dlg-tune').close()">Close</button>
+    <div class="row">
+      <button class="btn magic sm" id="btn-tune-bench" title="Measure real tok/s across f16/q8_0/q4_0 & Flash Attention for this model">⚡ Benchmark Settings</button>
+      <button class="btn sm" onclick="document.getElementById('dlg-tune').close()">Close</button>
+    </div>
   </div>
+
+  <!-- Live Benchmark Results Panel -->
+  <div id="tune-bench-box" style="display:none;margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid var(--border-hi);background:var(--bg)">
+    <div class="row between wrap" style="margin-bottom:8px">
+      <strong style="font-size:12.5px;color:var(--fire-1)" id="tune-bench-status">Running live hardware benchmark…</strong>
+      <span id="tune-bench-time" style="font-family:var(--mono);font-size:11px;color:var(--text-muted)"></span>
+    </div>
+    <div id="tune-bench-insight" style="font-size:12px;color:var(--text-dim);margin-bottom:8px"></div>
+    <div style="overflow:auto" class="scroller">
+      <table>
+        <thead><tr><th>Profile</th><th>Decode Speed</th><th>Prompt</th><th>Est. RAM</th><th>Select</th></tr></thead>
+        <tbody id="tune-bench-body"></tbody>
+      </table>
+    </div>
+  </div>
+
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px">
     <div class="field"><label>Parallel Slots (-np)</label><input class="input" id="t-parallel" type="number" min="1" max="16" placeholder="auto (4)"></div>
     <div class="field"><label>Context / Slot</label><input class="input" id="t-ctx" type="number" step="4096" min="2048" max="131072" placeholder="auto"></div>
     <div class="field"><label>KV Cache Quantization</label>
       <select class="input" id="t-kv">
-        <option value="">auto (f16 dense / q8_0 MoE)</option><option value="f16">f16 (fastest on dense)</option><option value="q8_0">q8_0 (lowest RAM MoE)</option><option value="q4_0">q4_0 (ultra-low RAM)</option>
+        <option value="">auto (f16 dense / q8_0 MoE &amp; 14GB+)</option><option value="f16">f16 (fastest on small/medium dense)</option><option value="q8_0">q8_0 (lowest RAM &amp; fast on MoE/27B+)</option><option value="q4_0">q4_0 (ultra-low RAM)</option>
       </select>
     </div>
     <div class="field"><label>Speculative Decoding</label>
@@ -566,6 +585,7 @@
       </select>
     </div>
     <div class="field"><label>Draft Model (optional name or path)</label><input class="input" id="t-draft" placeholder="e.g. qwen2.5:3b"></div>
+    <div class="field" style="grid-column:1 / -1"><label>Extra llama-server Flags (space-separated, optional)</label><input class="input" id="t-extra" style="font-family:var(--mono);font-size:12px" placeholder="e.g. -fa off"></div>
   </div>
   <div class="row between wrap">
     <label class="toggle" style="font-size:12px"><input type="checkbox" id="t-restart" checked> Unload running backend so new settings apply immediately</label>
