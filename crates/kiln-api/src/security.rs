@@ -302,22 +302,17 @@ fn requires_token(path: &str, method: &Method, require_api_auth: bool) -> bool {
         // Sandboxed preview assets are read-only static files served with `sandbox allow-scripts`
         // in their CSP header (`connect-src 'none'`), so they execute in a unique opaque origin
         // even if opened directly in a top-level browser tab.
-        if *method == Method::GET && path.contains("/preview") && path.starts_with("/kiln/sandbox/")
-        {
-            return false;
-        }
-        return true;
+        let is_preview = (*method == Method::GET || *method == Method::HEAD)
+            && path.contains("/preview")
+            && path.starts_with("/kiln/sandbox/");
+        return !is_preview;
     }
-    if require_api_auth
+    require_api_auth
         && (path.starts_with("/v1/")
             || path == "/v1"
             || path.starts_with("/api/")
             || path == "/api"
             || path == "/metrics")
-    {
-        return true;
-    }
-    false
 }
 
 /// Core security middleware:
