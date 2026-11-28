@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 //! kiln-core: model registry, GGUF metadata, serving profiles, prefix slot caching and the llama-server supervisor.
 //! Embeddable without the HTTP layer.
 

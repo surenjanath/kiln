@@ -5,10 +5,10 @@
 //! Anthropic-compatible AI agents work out of the box.
 
 use crate::think::{self, ThinkMode};
-use crate::{extract_timings, AppState};
+use crate::{extract_client_id, extract_timings, AppState};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::StreamExt;
@@ -249,7 +249,11 @@ pub fn openai_to_anthropic_message(resp: &Value, model: &str) -> Value {
     })
 }
 
-pub async fn v1_messages(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
+pub async fn v1_messages(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<Value>,
+) -> Response {
     let t0 = Instant::now();
     let Some(name) = req.get("model").and_then(Value::as_str) else {
         return anthropic_error(
@@ -258,7 +262,7 @@ pub async fn v1_messages(State(st): State<Arc<AppState>>, Json(req): Json<Value>
             "missing \"model\"",
         );
     };
-    let Some(model) = st.resolve(name).await else {
+    let Some((model, resolved_agent)) = st.resolve_with_agent(name).await else {
         return anthropic_error(
             StatusCode::NOT_FOUND,
             "not_found_error",
@@ -278,11 +282,19 @@ pub async fn v1_messages(State(st): State<Arc<AppState>>, Json(req): Json<Value>
 
     let stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let mut oai_body = anthropic_to_openai(&req, &model.name, stream);
+    #[cfg(feature = "studio")]
+    if let Some(agent) = &resolved_agent {
+        crate::agents_api::apply_agent_to_openai_req(&mut oai_body, agent, &model.name);
+        crate::agents_api::inject_kb_context_for_agent(&st.kb, &mut oai_body, agent);
+    }
+    #[cfg(not(feature = "studio"))]
+    let _ = &resolved_agent;
 
+    let client_id = extract_client_id(&headers, &req);
     let slot_guard = if let Some(plan) = slot_cache::plan_from_chat(&oai_body) {
         let g = lease
             .router
-            .prepare(&st.client, &lease.base_url(), &plan)
+            .prepare_for_client(&st.client, &lease.base_url(), &plan, client_id.as_deref())
             .await;
         if let Some(obj) = oai_body.as_object_mut() {
             obj.insert("id_slot".into(), json!(g.id_slot));

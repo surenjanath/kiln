@@ -22,6 +22,7 @@ pub mod ollama;
 pub mod rag_api;
 #[cfg(feature = "studio")]
 pub mod research;
+pub mod responses;
 #[cfg(feature = "studio")]
 pub mod sandbox;
 pub mod security;
@@ -216,7 +217,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/embeddings",
             post(|s, h, b| proxy(s, h, b, "/v1/embeddings")),
         )
-        // Anthropic Messages API compatibility
+        // OpenAI Responses API (`/v1/responses`) & Anthropic Messages API (`/v1/messages`)
+        .route("/v1/responses", post(responses::v1_responses))
         .route("/v1/messages", post(anthropic::v1_messages))
         // Ollama-compatible endpoints (R17)
         .route(
@@ -347,6 +349,27 @@ pub fn router(state: Arc<AppState>) -> Router {
     ))
     .layer(DefaultBodyLimit::max(MAX_BODY))
     .with_state(state)
+}
+
+/// Extract a stable client/agent identifier for per-client fairness scheduling across all dialects
+/// (`X-Kiln-Client`, `X-Agent-Id`, `X-Session-Id`, OpenAI `user`, or Anthropic `metadata.user_id`).
+pub fn extract_client_id(headers: &HeaderMap, req: &Value) -> Option<String> {
+    headers
+        .get("x-kiln-client")
+        .or_else(|| headers.get("x-agent-id"))
+        .or_else(|| headers.get("x-session-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            req.get("user")
+                .or_else(|| req.get("metadata").and_then(|m| m.get("user_id")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
 }
 
 /// OpenAI-style error body.
@@ -489,13 +512,7 @@ async fn proxy(
         let caller_pinned = req.get("id_slot").is_some();
         if !caller_pinned {
             if let Some(plan) = slot_cache::plan_from_chat(&req) {
-                let client_id = headers
-                    .get("x-kiln-client")
-                    .or_else(|| headers.get("x-agent-id"))
-                    .or_else(|| headers.get("x-session-id"))
-                    .and_then(|v| v.to_str().ok())
-                    .map(String::from)
-                    .or_else(|| req.get("user").and_then(Value::as_str).map(String::from));
+                let client_id = extract_client_id(&headers, &req);
                 let g = lease
                     .router
                     .prepare_for_client(&st.client, &lease.base_url(), &plan, client_id.as_deref())
@@ -779,19 +796,29 @@ async fn prometheus_metrics(State(st): State<Arc<AppState>>) -> Response {
     ));
     for b in &backends {
         let lbl = b.model.replace('\\', "\\\\").replace('"', "\\\"");
+        let hst = b.health_state.replace('"', "");
         out.push_str(&format!(
             "kiln_model_prompt_tokens_total{{model=\"{lbl}\"}} {}\n\
              kiln_model_cached_tokens_total{{model=\"{lbl}\"}} {}\n\
              kiln_model_completion_tokens_total{{model=\"{lbl}\"}} {}\n\
              kiln_model_cache_hit_ratio{{model=\"{lbl}\"}} {:.4}\n\
              kiln_model_avg_decode_tps{{model=\"{lbl}\"}} {:.2}\n\
-             kiln_model_inflight_requests{{model=\"{lbl}\"}} {}\n",
+             kiln_model_inflight_requests{{model=\"{lbl}\"}} {}\n\
+             kiln_model_queued_waiters{{model=\"{lbl}\"}} {}\n\
+             kiln_model_restarts_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_slot_session_hits_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_disk_cache_hits_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_health_state{{model=\"{lbl}\",state=\"{hst}\"}} 1\n",
             b.telemetry.prompt_tokens,
             b.telemetry.cached_tokens,
             b.telemetry.completion_tokens,
             b.telemetry.cache_hit_rate,
             b.telemetry.avg_decode_tps,
             b.inflight,
+            b.queued_waiters,
+            b.restarts,
+            b.telemetry.slot_session_hits,
+            b.telemetry.disk_cache_hits,
         ));
     }
     Response::builder()

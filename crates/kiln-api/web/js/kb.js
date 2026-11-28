@@ -54,7 +54,8 @@ function renderKbList() {
     const nm = document.createElement('div'); nm.className = 'gc-name'; nm.textContent = c.name;
     const tg = document.createElement('div'); tg.className = 'gc-tag'; tg.textContent = c.description || 'Local RAG collection';
     const mt = document.createElement('div'); mt.className = 'gc-meta';
-    mt.textContent = `${c.doc_count} doc(s) · ${c.chunk_count} chunks · ${(c.total_bytes / 1024).toFixed(1)} KB`;
+    const vecTag = c.vector_chunks > 0 ? ` · ⚡ ${c.vector_chunks} vec` : '';
+    mt.textContent = `${c.doc_count} doc(s) · ${c.chunk_count} chunks${vecTag} · ${(c.total_bytes / 1024).toFixed(1)} KB`;
     body.append(nm, tg, mt);
     card.append(av, body);
     card.onclick = () => { activeKbId = c.id; renderKbList(); loadActiveKbDetail(); };
@@ -83,7 +84,12 @@ function renderKbDetail(col) {
   emptyEl.style.display = 'none';
   mainEl.style.display = 'flex';
   $('#kb-title').textContent = col.name;
-  $('#kb-meta').textContent = `ID: ${col.id} · ${col.summary?.doc_count || 0} document(s) · ${col.summary?.chunk_count || 0} indexed chunks · ${((col.summary?.total_bytes || 0) / 1024).toFixed(1)} KB`;
+  const vecCount = col.summary?.vector_chunks || 0;
+  const chunkCount = col.summary?.chunk_count || 0;
+  const vecInfo = vecCount > 0
+    ? `⚡ Hybrid (${vecCount}/${chunkCount} vectors${col.summary?.embedding_model ? ' · ' + col.summary.embedding_model : ''})`
+    : 'BM25 lexical (click ⚡ Embed Vectors for Hybrid)';
+  $('#kb-meta').textContent = `ID: ${col.id} · ${col.summary?.doc_count || 0} document(s) · ${chunkCount} chunks · ${vecInfo} · ${((col.summary?.total_bytes || 0) / 1024).toFixed(1)} KB`;
 
   const docsEl = $('#kb-docs-list');
   docsEl.replaceChildren();
@@ -138,6 +144,22 @@ $('#btn-kb-create').onclick = async () => {
     showToast(e.message, 'err');
   } finally { btn.disabled = false; }
 };
+
+$('#btn-kb-embed')?.addEventListener('click', async () => {
+  if (!activeKbId) return;
+  const btn = $('#btn-kb-embed'); btn.disabled = true; btn.textContent = 'Embedding…';
+  try {
+    const r = await fetch(`${originUrl}/kiln/kb/${encodeURIComponent(activeKbId)}/embed`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }).then(x => x.json());
+    if (r.error) throw new Error(r.error.message || 'Embedding failed');
+    showToast(`Embedded ${r.embedded_chunks || 0} chunk(s) with ${r.embedding_model || 'local model'}`, 'ok');
+    await loadKbCollections();
+  } catch (e) {
+    showToast('Hybrid embed: ' + e.message, 'err');
+  } finally { btn.disabled = false; btn.textContent = '⚡ Embed Vectors'; }
+});
 
 $('#btn-kb-delete').onclick = async () => {
   if (!activeKbId) return;
@@ -228,7 +250,8 @@ $('#btn-kb-test').onclick = async () => {
       const src = document.createElement('span'); src.style.cssText = 'font-family:var(--mono);font-size:11.5px;color:var(--fire-1);font-weight:600';
       src.textContent = `[Source: ${h.doc_name}#${h.chunk_index + 1}]`;
       const sc = document.createElement('span'); sc.className = 'doc-pill ok';
-      sc.textContent = `BM25 ${h.score.toFixed(2)}`;
+      const modeLbl = (h.match_mode || (r.hybrid ? 'hybrid' : 'bm25')).toUpperCase();
+      sc.textContent = `${modeLbl} ${h.score.toFixed(2)}`;
       head.append(src, sc);
       const txt = document.createElement('div');
       txt.style.cssText = 'font-size:12px;color:var(--text-dim);line-height:1.5;white-space:pre-wrap;max-height:140px;overflow:auto';

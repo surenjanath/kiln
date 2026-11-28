@@ -463,11 +463,14 @@ impl Supervisor {
     }
 
     pub fn config_snapshot(&self) -> Config {
-        self.config.read().unwrap().clone()
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_model_override(&self, model: &str, ov: ModelOverride) -> Config {
-        let mut cfg = self.config.write().unwrap();
+        let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
         cfg.models.insert(model.to_string(), ov);
         cfg.clone()
     }
@@ -571,7 +574,7 @@ impl Supervisor {
     fn slot(&self, name: &str) -> Slot {
         self.slots
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(name.to_string())
             .or_default()
             .clone()
@@ -580,7 +583,7 @@ impl Supervisor {
     fn all_slots(&self) -> Vec<(String, Slot)> {
         self.slots
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
@@ -592,7 +595,11 @@ impl Supervisor {
             .as_ref()
             .ok_or_else(|| anyhow!("{} is not servable", model.name))?;
         let meta = gguf::read_metadata(path)?;
-        let ov = self.config.read().unwrap().override_for(&model.name);
+        let ov = self
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .override_for(&model.name);
         Ok((profile::choose(&meta, model, &ov, self.budget), ov, meta))
     }
 
@@ -804,7 +811,9 @@ impl Supervisor {
             .with_context(|| format!("spawn {}", self.llama.path.display()))?;
         let pidfile = self.pidfile(&model.name);
         if let Some(pid) = child.id() {
-            let _ = std::fs::create_dir_all(pidfile.parent().unwrap());
+            if let Some(parent) = pidfile.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let _ = std::fs::write(&pidfile, format!("{pid}\n{}\n", model.name));
         }
         let t0 = Instant::now();
@@ -923,7 +932,12 @@ impl Supervisor {
 
     /// Stop one model. Returns false if it was not loaded.
     pub async fn stop(&self, name: &str) -> bool {
-        let slot = self.slots.lock().unwrap().get(name).cloned();
+        let slot = self
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned();
         match slot {
             Some(s) => stop_slot(&s).await,
             None => false,

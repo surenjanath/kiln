@@ -282,6 +282,31 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
     assert_eq!(anth["type"], "message");
     assert_eq!(anth["role"], "assistant");
 
+    // 5b2. OpenAI Responses API (`/v1/responses`, non-streaming)
+    let resp_api: Value = client
+        .post(format!("{base}/v1/responses"))
+        .header("x-kiln-client", "e2e-agent")
+        .json(&json!({
+            "model": model_name,
+            "instructions": "Be brief.",
+            "input": "Once upon a time",
+            "max_output_tokens": 10
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp_api["object"], "response");
+    assert_eq!(resp_api["status"], "completed");
+    assert!(resp_api["output_text"].as_str().is_some());
+    assert!(resp_api["usage"]["input_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .is_some());
+
     // 5c. Gems (Custom Agents) API + Built-in Tools (when `studio` feature is enabled)
     #[cfg(feature = "studio")]
     {

@@ -415,8 +415,9 @@ pub fn sha256_hex(data: &[u8]) -> String {
     msg.extend(bitlen.to_be_bytes());
     for chunk in msg.chunks(64) {
         let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        for (i, slot) in w.iter_mut().enumerate().take(16) {
+            let b = i * 4;
+            *slot = u32::from_be_bytes([chunk[b], chunk[b + 1], chunk[b + 2], chunk[b + 3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

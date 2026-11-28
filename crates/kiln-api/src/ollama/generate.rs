@@ -2,9 +2,9 @@
 
 use super::chat::{ollama_chat_to_openai, stream_openai_sse_as_ollama};
 use super::{ollama_error, parse_keep_alive, rfc3339_now};
-use crate::{extract_timings, AppState};
+use crate::{extract_client_id, extract_timings, AppState};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use kiln_core::slot_cache;
@@ -12,7 +12,11 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub async fn api_generate(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
+pub async fn api_generate(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<Value>,
+) -> Response {
     let t0 = Instant::now();
     let Some(name) = req.get("model").and_then(Value::as_str) else {
         return ollama_error(StatusCode::BAD_REQUEST, "missing \"model\"");
@@ -82,10 +86,11 @@ pub async fn api_generate(State(st): State<Arc<AppState>>, Json(req): Json<Value
     }
     let mut oai_body = ollama_chat_to_openai(&synth, &model.name, stream);
 
+    let client_id = extract_client_id(&headers, &req);
     let slot_guard = if let Some(plan) = slot_cache::plan_from_chat(&oai_body) {
         let g = lease
             .router
-            .prepare(&st.client, &lease.base_url(), &plan)
+            .prepare_for_client(&st.client, &lease.base_url(), &plan, client_id.as_deref())
             .await;
         if let Some(obj) = oai_body.as_object_mut() {
             obj.insert("id_slot".into(), json!(g.id_slot));

@@ -54,9 +54,10 @@ cargo build --release --no-default-features
 ```
 
 Point any OpenAI, Ollama, or Anthropic client at Kiln:
-- **OpenAI**: `http://127.0.0.1:11435/v1`
+- **OpenAI Chat Completions**: `http://127.0.0.1:11435/v1`
+- **OpenAI Responses API**: `http://127.0.0.1:11435/v1/responses`
 - **Ollama**: `http://127.0.0.1:11435`
-- **Anthropic**: `http://127.0.0.1:11435/v1/messages`
+- **Anthropic Messages**: `http://127.0.0.1:11435/v1/messages`
 - **Prometheus metrics**: `http://127.0.0.1:11435/metrics`
 
 ## Security

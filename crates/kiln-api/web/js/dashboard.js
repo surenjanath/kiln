@@ -85,7 +85,7 @@ $('#pref-allow-shell')?.addEventListener('change', async (e) => {
       body: JSON.stringify({ allow_shell_exec: enabled }),
     });
     if (!r.ok) throw new Error(await r.text());
-    showToast(enabled ? 'Sandbox shell execution enabled (macOS Seatbelt jailed)' : 'Sandbox shell execution disabled', 'ok');
+    showToast(enabled ? 'Sandbox shell execution enabled (OS-jailed, no network)' : 'Sandbox shell execution disabled', 'ok');
   } catch (err) {
     e.target.checked = !enabled;
     showToast('Failed to update shell exec setting: ' + err.message, 'err');
@@ -182,6 +182,19 @@ function renderDashboard(st, reqs, cache) {
     ].filter(Boolean).join(' · ');
   }
 
+  const recBanner = $('#d-recovery-banner');
+  if (recBanner) {
+    const activeAlerts = (st.recovery || []).filter(r => r.state && r.state !== 'healthy');
+    if (activeAlerts.length) {
+      recBanner.style.display = 'block';
+      recBanner.textContent = activeAlerts.map(r =>
+        `${r.model}: ${r.state} (${r.total_restarts || 0} restart(s)${r.retry_in_secs ? `, retry in ${r.retry_in_secs}s` : ''})`
+      ).join('  ·  ');
+    } else {
+      recBanner.style.display = 'none';
+    }
+  }
+
   const beWrap = $('#d-backends'); beWrap.replaceChildren();
   if (!loaded.length) { beWrap.textContent = 'No models loaded.'; }
   else {
@@ -190,7 +203,10 @@ function renderDashboard(st, reqs, cache) {
       box.style.cssText = 'padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);margin-bottom:8px';
       const head = document.createElement('div'); head.className = 'row between wrap';
       const title = document.createElement('strong'); title.style.fontFamily = 'var(--mono)'; title.style.fontSize = '12.5px';
-      title.textContent = `${b.model} · :${b.port} · ${((b.rss_bytes || b.profile.est_bytes) / 1e9).toFixed(1)} GB RSS · KV ${b.profile.kv_type} · spec ${b.profile.spec_type}`;
+      const hTag = b.health_state && b.health_state !== 'healthy' ? ` · ${b.health_state}` : '';
+      const qTag = b.queued_waiters > 0 ? ` · ${b.queued_waiters} queued` : '';
+      const rTag = b.restarts > 0 ? ` · ${b.restarts} restart(s)` : '';
+      title.textContent = `${b.model} · :${b.port} · ${((b.rss_bytes || b.profile.est_bytes) / 1e9).toFixed(1)} GB RSS · KV ${b.profile.kv_type} · spec ${b.profile.spec_type}${hTag}${qTag}${rTag}`;
       const stopBtn = document.createElement('button'); stopBtn.className = 'btn sm danger'; stopBtn.textContent = 'Unload';
       stopBtn.onclick = async () => { await fetch(originUrl + '/kiln/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: b.model }) }); refreshDashboard(); };
       head.append(title, stopBtn);
@@ -268,7 +284,8 @@ function renderDashboard(st, reqs, cache) {
 
   const ep = $('#d-endpoints'); ep.replaceChildren();
   [
-    ['OpenAI', `${originUrl}/v1`],
+    ['OpenAI Chat', `${originUrl}/v1`],
+    ['OpenAI Responses', `${originUrl}/v1/responses`],
     ['Ollama', originUrl],
     ['Anthropic', `${originUrl}/v1/messages`],
     ['MCP Server', `${originUrl}/mcp`],
