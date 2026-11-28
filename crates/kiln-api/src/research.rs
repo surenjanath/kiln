@@ -543,7 +543,12 @@ pub async fn run_deep_research(
             ));
         }
 
-        let synth_body = json!({
+        let max_synth_tokens = match req.depth.as_str() {
+            "quick" => 1400u64,
+            "deep" => 3600u64,
+            _ => 2200u64,
+        };
+        let mut synth_body = json!({
             "model": model.name,
             "messages": [
                 {"role": "system", "content": sys_inst},
@@ -552,8 +557,12 @@ pub async fn run_deep_research(
             "stream": true,
             "stream_options": {"include_usage": true},
             "temperature": 0.3,
+            "max_tokens": max_synth_tokens,
             "think": req.think,
         });
+        if let Some(obj) = synth_body.as_object_mut() {
+            crate::think::apply_to_openai_body(obj, None);
+        }
 
         let t_gen = Instant::now();
         let resp = match st
