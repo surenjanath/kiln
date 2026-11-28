@@ -372,6 +372,17 @@ $('#btn-sb-reload').onclick = () => {
 $('#btn-sb-open').onclick = () => {
   if (swarmState.sandboxPreviewUrl) window.open(originUrl + swarmState.sandboxPreviewUrl, '_blank', 'noopener');
 };
+$('#btn-sb-delete').onclick = async () => {
+  if (!swarmState.sandboxId) return;
+  const id = swarmState.sandboxId;
+  await fetch(`${originUrl}/kiln/sandbox/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  swarmState.sandboxId = null;
+  swarmState.sandboxFiles = [];
+  $('#swarm-sandbox-card').style.display = 'none';
+  await refreshSandboxHistory();
+  renderSwarmDiagram();
+  showToast(`Deleted sandbox ${id}`);
+};
 $('#btn-sb-verify').onclick = async () => {
   if (!swarmState.sandboxId) return;
   const btn = $('#btn-sb-verify');

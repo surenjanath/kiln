@@ -370,7 +370,68 @@ $('#btn-tune-save').onclick = async () => {
   $('#dlg-tune').close(); refreshDashboard();
 };
 
-// Hugging Face GGUF Search
+// Hugging Face GGUF Search + Direct Quantization Inspector & Downloader
+let hfPullPoller = null;
+async function refreshHfPulls() {
+  const wrap = $('#d-hf-pulls');
+  if (!wrap) return;
+  try {
+    const r = await fetch(originUrl + '/kiln/hf/pulls').then(x => x.json());
+    const pulls = r.pulls || [];
+    if (!pulls.length) {
+      wrap.style.display = 'none';
+      if (hfPullPoller) { clearInterval(hfPullPoller); hfPullPoller = null; }
+      return;
+    }
+    wrap.style.display = 'flex';
+    wrap.replaceChildren();
+    let anyActive = false;
+    for (const p of pulls.slice(0, 6)) {
+      if (p.status === 'downloading') anyActive = true;
+      const pct = p.total_bytes > 0 ? Math.min(100, (p.downloaded_bytes / p.total_bytes) * 100) : (p.status === 'done' ? 100 : 0);
+      const box = document.createElement('div');
+      box.style.cssText = 'padding:8px 10px;border-radius:9px;border:1px solid var(--border-hi);background:var(--bg)';
+      const head = document.createElement('div'); head.className = 'row between wrap';
+      const title = document.createElement('span'); title.style.cssText = 'font-family:var(--mono);font-size:12px';
+      title.textContent = `${p.repo} / ${p.filename}`;
+      const right = document.createElement('div'); right.className = 'row'; right.style.gap = '6px';
+      const meta = document.createElement('span'); meta.style.cssText = 'font-family:var(--mono);font-size:11px;color:var(--fire-1)';
+      const mbps = (p.speed_bps / 1e6).toFixed(1);
+      const dlGb = (p.downloaded_bytes / 1e9).toFixed(2);
+      const totGb = p.total_bytes ? (p.total_bytes / 1e9).toFixed(2) : '?';
+      meta.textContent = p.status === 'done'
+        ? `✓ Ready (${dlGb} GB · ${p.model_name})`
+        : p.status === 'error'
+          ? `✗ ${p.error || 'Error'}`
+          : p.status === 'cancelled'
+            ? 'Cancelled'
+            : `${dlGb}/${totGb} GB · ${pct.toFixed(0)}% · ${mbps} MB/s`;
+      if (p.status === 'done') meta.style.color = 'var(--ok)';
+      if (p.status === 'error') meta.style.color = 'var(--err)';
+      right.appendChild(meta);
+      if (p.status === 'downloading') {
+        const cb = document.createElement('button'); cb.className = 'btn sm danger'; cb.textContent = 'Cancel';
+        cb.onclick = async () => { await fetch(`${originUrl}/kiln/hf/pulls/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); refreshHfPulls(); };
+        right.appendChild(cb);
+      }
+      head.append(title, right);
+      const bar = document.createElement('div'); bar.className = 'bar'; bar.style.marginTop = '6px';
+      const fill = document.createElement('div'); fill.className = 'bar-fill'; fill.style.width = pct.toFixed(1) + '%';
+      bar.appendChild(fill);
+      box.append(head, bar);
+      wrap.appendChild(box);
+    }
+    if (anyActive && !hfPullPoller) {
+      hfPullPoller = setInterval(refreshHfPulls, 1000);
+    } else if (!anyActive && hfPullPoller) {
+      clearInterval(hfPullPoller); hfPullPoller = null;
+      await loadModels();
+      refreshDashboard();
+      showToast('GGUF download complete — model ready!', 'ok');
+    }
+  } catch {}
+}
+
 $('#btn-hf-search').onclick = async () => {
   const q = $('#hf-query').value.trim(); if (!q) return;
   const tb = $('#d-hf-body'); tb.replaceChildren();
@@ -384,17 +445,74 @@ $('#btn-hf-search').onclick = async () => {
       const b = document.createElement('td'); b.className = 'mono nowrap'; b.textContent = (item.downloads || 0).toLocaleString();
       const c = document.createElement('td'); c.className = 'mono nowrap'; c.textContent = String(item.likes || 0);
       const d = document.createElement('td'); d.className = 'nowrap';
-      const btn = document.createElement('button'); btn.className = 'btn sm'; btn.textContent = 'Copy Pull Cmd';
-      btn.onclick = () => { navigator.clipboard.writeText(item.ollama_pull_cmd); btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = 'Copy Pull Cmd', 1300); };
-      d.appendChild(btn); tr.append(a, b, c, d); tb.appendChild(tr);
+      const acts = document.createElement('div'); acts.className = 'row'; acts.style.gap = '4px';
+
+      const inspectBtn = document.createElement('button'); inspectBtn.className = 'btn sm fire'; inspectBtn.textContent = '⬇ GGUFs';
+      inspectBtn.onclick = async () => {
+        const nextRow = tr.nextElementSibling;
+        if (nextRow && nextRow.dataset.repoFiles === item.id) { nextRow.remove(); return; }
+        inspectBtn.disabled = true; inspectBtn.textContent = 'Loading…';
+        try {
+          const fr = await fetch(originUrl + '/kiln/hf/files?repo=' + encodeURIComponent(item.id)).then(x => x.json());
+          const subTr = document.createElement('tr'); subTr.dataset.repoFiles = item.id;
+          const subTd = document.createElement('td'); subTd.colSpan = 4;
+          subTd.style.cssText = 'background:var(--bg);padding:8px 12px';
+          const files = fr.files || [];
+          if (!files.length) {
+            subTd.textContent = 'No .gguf files found in main branch.';
+          } else {
+            const list = document.createElement('div'); list.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+            for (const f of files.slice(0, 14)) {
+              const row = document.createElement('div'); row.className = 'row between wrap';
+              row.style.cssText = 'padding:5px 8px;border-radius:7px;border:1px solid var(--border);background:var(--bg-card);font-size:12px';
+              const l = document.createElement('span'); l.style.fontFamily = 'var(--mono)';
+              l.textContent = `${f.quant} · ${f.path} (${f.size_gb.toFixed(2)} GB)`;
+              const rActs = document.createElement('div'); rActs.className = 'row'; rActs.style.gap = '6px';
+              const fit = document.createElement('span'); fit.className = 'doc-pill ' + (f.fits ? 'ok' : 'warn');
+              fit.textContent = f.fits ? 'Fits RAM' : 'Tight RAM';
+              const dl = document.createElement('button'); dl.className = 'btn sm fire'; dl.textContent = '⬇ Download';
+              dl.onclick = async () => {
+                dl.disabled = true; dl.textContent = 'Starting…';
+                await fetch(originUrl + '/kiln/hf/pull', {
+                  method: 'POST', headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ repo: item.id, filename: f.path }),
+                });
+                showToast(`Downloading ${f.path}…`, 'ok');
+                refreshHfPulls();
+                dl.textContent = 'Queued ✓';
+              };
+              rActs.append(fit, dl); row.append(l, rActs); list.appendChild(row);
+            }
+            subTd.appendChild(list);
+          }
+          subTr.appendChild(subTd);
+          tr.after(subTr);
+        } catch (e) {
+          showToast('Could not list GGUF files: ' + e.message, 'err');
+        } finally {
+          inspectBtn.disabled = false; inspectBtn.textContent = '⬇ GGUFs';
+        }
+      };
+
+      const btn = document.createElement('button'); btn.className = 'btn sm'; btn.textContent = 'Copy Cmd';
+      btn.onclick = () => { navigator.clipboard.writeText(item.ollama_pull_cmd); btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = 'Copy Cmd', 1300); };
+      acts.append(inspectBtn, btn); d.appendChild(acts); tr.append(a, b, c, d); tb.appendChild(tr);
     }
     if (!(r.results || []).length) { const tr = document.createElement('tr'); const td2 = document.createElement('td'); td2.colSpan = 4; td2.textContent = 'No GGUF models found.'; tr.appendChild(td2); tb.appendChild(tr); }
   } catch (e) { tb.replaceChildren(); const tr = document.createElement('tr'); const td2 = document.createElement('td'); td2.colSpan = 4; td2.textContent = 'Search error: ' + e.message; tr.appendChild(td2); tb.appendChild(tr); }
 };
-$('#hf-query').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-hf-search').click(); });
+$('#hf-query').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); if (e.isComposing || e.keyCode === 229) return; $('#btn-hf-search').click(); }
+});
 
-$('#btn-refresh-dash').onclick = refreshDashboard;
-$('#btn-clear-cache').onclick = async () => { await fetch(originUrl + '/kiln/cache', { method: 'DELETE' }); refreshDashboard(); };
+$('#btn-refresh-dash').onclick = () => { refreshDashboard(); refreshHfPulls(); };
+$('#btn-stop-all').onclick = async () => {
+  const r = await fetch(originUrl + '/kiln/stop-all', { method: 'POST' }).then(x => x.json());
+  const n = (r.stopped || []).length;
+  showToast(n ? `Unloaded ${n} model(s) — GPU RAM freed` : 'No models were loaded', 'ok');
+  refreshDashboard(); refreshStatus();
+};
+$('#btn-clear-cache').onclick = async () => { await fetch(originUrl + '/kiln/cache', { method: 'DELETE' }); showToast('NVMe prefix cache cleared'); refreshDashboard(); };
 
 // Dependency Auto-Detect Doctor
 async function refreshDoctor() {
@@ -553,7 +671,7 @@ $('#btn-ab-copy').onclick = () => {
 // Boot
 renderChatList();
 renderMessages();
-Promise.all([loadModels(), loadAgents()]).then(() => {
+Promise.all([loadModels(), loadAgents(), syncChatsFromServer()]).then(() => {
   updateActiveGemBanner(); refreshStatus(); checkUpdates(false); refreshDoctor();
 });
 setInterval(refreshStatus, 2500);

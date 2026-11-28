@@ -8,6 +8,7 @@ const BUILTIN_TOOL_DEFS = {
   calculator: { type: 'function', function: { name: 'calculator', description: 'Evaluate an exact arithmetic math expression like (128 * 4096) / 1024', parameters: { type: 'object', properties: { expression: { type: 'string' } }, required: ['expression'] } } },
   datetime: { type: 'function', function: { name: 'datetime', description: 'Return the current UTC timestamp and local date/time.', parameters: { type: 'object', properties: {} } } },
   json_check: { type: 'function', function: { name: 'json_check', description: 'Validate and pretty-format a JSON string.', parameters: { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] } } },
+  web_fetch: { type: 'function', function: { name: 'web_fetch', description: 'Fetch readable text from an http:// or https:// URL or JSON API.', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
 };
 const GEM_EMOJIS = ['🔥', '⚡', '🔬', '✍️', '📊', '💡', '🎓', '🛡️', '🚀', '🧠', '🎨', '🛠️', '🌐', '📈', '🤖'];
 
@@ -49,7 +50,43 @@ async function saveDefaultModel(modelName, preloadDefault = true) {
   }
 }
 
-function saveChats() { localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats.slice(0, 60))); }
+let _chatSyncTimer = null;
+function saveChats() {
+  const sliced = chats.slice(0, 60);
+  localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(sliced));
+  // Debounced background sync to ~/.config/kiln/chats.json so chats persist across browsers/restarts
+  clearTimeout(_chatSyncTimer);
+  _chatSyncTimer = setTimeout(() => {
+    fetch(originUrl + '/kiln/chats', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chats: sliced }),
+    }).catch(() => {});
+  }, 600);
+}
+async function syncChatsFromServer() {
+  try {
+    const r = await fetch(originUrl + '/kiln/chats');
+    if (!r.ok) return;
+    const d = await r.json();
+    const remote = Array.isArray(d.chats) ? d.chats : [];
+    if (!remote.length) {
+      if (chats.length) saveChats();
+      return;
+    }
+    const byId = new Map();
+    for (const c of remote) byId.set(c.id, c);
+    for (const c of chats) {
+      const ex = byId.get(c.id);
+      if (!ex || (c.messages?.length || 0) >= (ex.messages?.length || 0)) byId.set(c.id, c);
+    }
+    chats = Array.from(byId.values()).slice(0, 60);
+    if (!chats.some(c => c.id === activeChatId)) activeChatId = chats[0]?.id || null;
+    localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats));
+    if (typeof renderChatList === 'function') renderChatList();
+    if (typeof renderMessages === 'function') renderMessages();
+  } catch {}
+}
 function currentChat() {
   let c = chats.find(x => x.id === activeChatId);
   if (!c) {
@@ -134,7 +171,7 @@ function switchTab(name) {
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   const el = $('#view-' + name);
   if (el) el.classList.add('active');
-  if (name === 'dash') { refreshDashboard(); refreshDoctor(); }
+  if (name === 'dash') { refreshDashboard(); refreshDoctor(); if (typeof refreshHfPulls === 'function') refreshHfPulls(); }
   if (name === 'gems') renderGemsGallery();
   if (name === 'swarm') { renderSwarmDiagram(); if (typeof refreshSandboxHistory === 'function') refreshSandboxHistory(); }
   if (name === 'about') refreshAbout();

@@ -362,8 +362,8 @@ fn extract_json_object(raw: &str) -> Option<Value> {
         .filter(|v| v.is_object())
 }
 
-/// `POST /kiln/tools/execute` — run a built-in safe Gem tool (`calculator`, `datetime`, `json_check`).
-pub async fn run_tool(Json(req): Json<Value>) -> Response {
+/// `POST /kiln/tools/execute` — run a built-in safe Gem tool (`calculator`, `datetime`, `json_check`, `web_fetch`).
+pub async fn run_tool(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
     let Some(name) = req.get("name").and_then(Value::as_str) else {
         return oai_error(
             StatusCode::BAD_REQUEST,
@@ -372,8 +372,106 @@ pub async fn run_tool(Json(req): Json<Value>) -> Response {
         );
     };
     let args = req.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    if name == "web_fetch" {
+        let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Json(json!({
+                "name": name,
+                "output": "web_fetch error: URL must start with http:// or https://",
+            }))
+            .into_response();
+        }
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .user_agent(format!("kiln/{}", crate::VERSION))
+            .build()
+            .unwrap_or_else(|_| st.client.clone());
+        let output = match client.get(url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let ct = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_lowercase();
+                match resp.text().await {
+                    Ok(body) => {
+                        let cleaned = if ct.contains("html") || body.trim_start().starts_with('<') {
+                            tools::html_to_text(&body, 10000)
+                        } else {
+                            body.chars().take(10000).collect()
+                        };
+                        format!("HTTP {status} ({url}):\n{cleaned}")
+                    }
+                    Err(e) => format!("HTTP {status} read error: {e}"),
+                }
+            }
+            Err(e) => format!("web_fetch failed: {e}"),
+        };
+        return Json(json!({ "name": name, "output": output })).into_response();
+    }
     let output = tools::execute_tool(name, &args);
     Json(json!({ "name": name, "output": output })).into_response()
+}
+
+fn chats_store_path() -> std::path::PathBuf {
+    home_dir().join(".config/kiln/chats.json")
+}
+
+/// `GET /kiln/chats` — load persistent server-side Chat history from `~/.config/kiln/chats.json`.
+pub async fn list_chats() -> Json<Value> {
+    let path = chats_store_path();
+    let chats: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(|v: &Value| v.is_array())
+        .unwrap_or_else(|| json!([]));
+    Json(json!({ "path": path, "chats": chats }))
+}
+
+/// `PUT /kiln/chats` — persist Chat history atomically to `~/.config/kiln/chats.json`.
+pub async fn save_chats(Json(body): Json<Value>) -> Response {
+    let Some(arr) = body.get("chats").and_then(Value::as_array) else {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing \"chats\" array",
+        );
+    };
+    let trimmed: Vec<Value> = arr.iter().take(60).cloned().collect();
+    let text = match serde_json::to_string(&trimmed) {
+        Ok(s) => s,
+        Err(e) => {
+            return oai_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!("serialize chats: {e}"),
+            )
+        }
+    };
+    if text.len() > 12 * 1024 * 1024 {
+        return oai_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request_error",
+            "chats payload exceeds 12 MiB",
+        );
+    }
+    let path = chats_store_path();
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Err(e) =
+        std::fs::write(&tmp, text.as_bytes()).and_then(|()| std::fs::rename(&tmp, &path))
+    {
+        return oai_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "io_error",
+            format!("save chats: {e}"),
+        );
+    }
+    Json(json!({ "ok": true, "count": trimmed.len(), "path": path })).into_response()
 }
 
 /// `GET /kiln/config` — return live server & per-model tuning configuration.

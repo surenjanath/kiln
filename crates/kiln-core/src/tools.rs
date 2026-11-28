@@ -48,6 +48,20 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                     }
                 }
             })),
+            "web_fetch" => out.push(json!({
+                "type": "function",
+                "function": {
+                    "name": "web_fetch",
+                    "description": "Fetch readable text content from an http:// or https:// web URL or JSON API.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": { "type": "string", "description": "The http:// or https:// URL to fetch" }
+                        },
+                        "required": ["url"]
+                    }
+                }
+            })),
             _ => {}
         }
     }
@@ -233,6 +247,50 @@ pub fn eval_math(input: &str) -> Result<f64, String> {
     Ok(val)
 }
 
+/// Strip HTML tags, `<script>`, and `<style>` blocks into clean readable text for LLM tools.
+pub fn html_to_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars));
+    let bytes = raw.as_bytes();
+    let lower = raw.to_lowercase();
+    let mut i = 0;
+    let mut last_ws = true;
+    while i < bytes.len() && out.len() < max_chars {
+        if bytes[i] == b'<' {
+            if lower[i..].starts_with("<script") {
+                if let Some(end) = lower[i..].find("</script>") {
+                    i += end + 9;
+                    continue;
+                }
+            } else if lower[i..].starts_with("<style") {
+                if let Some(end) = lower[i..].find("</style>") {
+                    i += end + 8;
+                    continue;
+                }
+            }
+            if let Some(close) = raw[i..].find('>') {
+                i += close + 1;
+                if !last_ws {
+                    out.push(' ');
+                    last_ws = true;
+                }
+                continue;
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap_or(' ');
+        i += ch.len_utf8();
+        if ch.is_whitespace() {
+            if !last_ws {
+                out.push(' ');
+                last_ws = true;
+            }
+        } else {
+            out.push(ch);
+            last_ws = false;
+        }
+    }
+    out.trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +307,10 @@ mod tests {
         assert!(
             execute_tool("json_check", &json!({"input": "{\"a\":1}"})).starts_with("Valid JSON")
         );
+        let txt = html_to_text(
+            "<html><style>body{color:red}</style><body><h1>Hello</h1><script>evil()</script><p>Kiln!</p></body></html>",
+            200,
+        );
+        assert_eq!(txt, "Hello Kiln!");
     }
 }

@@ -9,6 +9,7 @@ pub mod agents_api;
 pub mod anthropic;
 pub mod bench_tune;
 pub mod doctor;
+pub mod hf_pull;
 pub mod ollama;
 pub mod sandbox;
 pub mod think;
@@ -56,6 +57,7 @@ pub struct AppState {
     pub roots: Roots,
     pub registry: RwLock<Registry>,
     pub agents: AgentStore,
+    pub pulls: hf_pull::PullManager,
     pub client: reqwest::Client,
     pub update_cache: version::UpdateCache,
     history: Mutex<VecDeque<RequestRecord>>,
@@ -78,6 +80,7 @@ impl AppState {
             roots,
             registry: RwLock::new(registry),
             agents,
+            pulls: hf_pull::PullManager::default(),
             client,
             update_cache: version::UpdateCache::default(),
             history: Mutex::new(VecDeque::with_capacity(MAX_HISTORY)),
@@ -245,7 +248,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/metrics", get(kiln_metrics))
         .route("/kiln/cache", get(kiln_cache_list).delete(kiln_cache_clear))
         .route("/kiln/stop", post(kiln_stop))
+        .route("/kiln/stop-all", post(kiln_stop_all))
         .route("/kiln/warm", post(kiln_warm))
+        .route(
+            "/kiln/chats",
+            get(agents_api::list_chats).put(agents_api::save_chats),
+        )
         .route(
             "/kiln/agents",
             get(agents_api::list_agents).post(agents_api::upsert_agent),
@@ -292,6 +300,13 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(sandbox::preview_asset),
         )
         .route("/kiln/hf/search", get(agents_api::hf_search))
+        .route("/kiln/hf/files", get(hf_pull::list_repo_files))
+        .route("/kiln/hf/pull", post(hf_pull::start_pull))
+        .route("/kiln/hf/pulls", get(hf_pull::list_pulls))
+        .route(
+            "/kiln/hf/pulls/{id}",
+            axum::routing::delete(hf_pull::cancel_pull),
+        )
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
@@ -694,6 +709,15 @@ async fn kiln_cache_clear(State(st): State<Arc<AppState>>) -> Json<Value> {
     let root = st.sup.cache_dir().join("slots");
     let (removed, bytes_freed) = slot_cache::clear_disk_cache(&root);
     Json(json!({"removed": removed, "bytes_freed": bytes_freed}))
+}
+
+async fn kiln_stop_all(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let loaded = st.sup.status().await;
+    let names: Vec<String> = loaded.into_iter().map(|b| b.model).collect();
+    for m in &names {
+        st.sup.stop(m).await;
+    }
+    Json(json!({ "stopped": names }))
 }
 
 async fn kiln_stop(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {

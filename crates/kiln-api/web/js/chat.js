@@ -374,7 +374,11 @@ function renderChatList() {
   const cnt = $('#chat-count'); if (cnt) cnt.textContent = String(chats.length);
   const sorted = [...chats].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   for (const c of sorted) {
-    if (q && !(c.title || '').toLowerCase().includes(q)) continue;
+    if (q) {
+      const inTitle = (c.title || '').toLowerCase().includes(q);
+      const inBody = (c.messages || []).some(m => String(m.content || '').toLowerCase().includes(q));
+      if (!inTitle && !inBody) continue;
+    }
     const item = document.createElement('div');
     item.className = 'chat-item' + (c.id === activeChatId ? ' active' : '') + (c.pinned ? ' pinned' : '');
     const t = document.createElement('span'); t.className = 'title';
