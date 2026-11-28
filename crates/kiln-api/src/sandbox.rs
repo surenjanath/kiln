@@ -135,6 +135,9 @@ pub fn check_command_safety(cmd: &str) -> Result<(), String> {
         "launchctl",
         "diskutil",
         "osascript",
+        "/usr/bin/open",
+        "open ",
+        "\nopen ",
         "format c:",
     ];
     for pat in blocked {
@@ -312,12 +315,30 @@ async fn run_program_in_sandbox(
     program: &str,
     args: &[&str],
     timeout_secs: u64,
+    sandboxed: bool,
 ) -> Result<ExecOutcome, String> {
     let _ = std::fs::create_dir_all(env_dir.join("tmp"));
     let timeout_dur = Duration::from_secs(timeout_secs.clamp(1, MAX_TIMEOUT_SECS));
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(root)
+    let mut cmd = if sandboxed
+        && cfg!(target_os = "macos")
+        && StdPath::new("/usr/bin/sandbox-exec").is_file()
+    {
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon_env = std::fs::canonicalize(env_dir).unwrap_or_else(|_| env_dir.to_path_buf());
+        let profile = crate::security::macos_seatbelt_profile(
+            &canon_root,
+            &canon_env,
+            &kiln_core::config::home_dir(),
+        );
+        let mut c = Command::new("/usr/bin/sandbox-exec");
+        c.arg("-p").arg(profile).arg("--").arg(program).args(args);
+        c
+    } else {
+        let mut c = Command::new(program);
+        c.args(args);
+        c
+    };
+    cmd.current_dir(root)
         .env("HOME", env_dir)
         .env("TMPDIR", env_dir.join("tmp"))
         .env("TEMP", env_dir.join("tmp"))
@@ -381,8 +402,8 @@ pub async fn exec_in_sandbox(
         c.args(["/C", command]);
         c
     } else if cfg!(target_os = "macos") && StdPath::new("/usr/bin/sandbox-exec").is_file() {
-        // Kernel-enforced macOS Seatbelt sandbox: writes restricted to root/env_dir, network denied,
-        // and credential directories (~/.ssh, ~/.aws, ~/.config/kiln, Keychains) unreadable.
+        // Deny-by-default kernel-enforced macOS Seatbelt sandbox passed inline via `-p`
+        // (never written to a writable directory, preventing profile tamper/symlink attacks).
         let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let canon_env = std::fs::canonicalize(env_dir).unwrap_or_else(|_| env_dir.to_path_buf());
         let profile = crate::security::macos_seatbelt_profile(
@@ -390,12 +411,8 @@ pub async fn exec_in_sandbox(
             &canon_env,
             &kiln_core::config::home_dir(),
         );
-        let profile_path = canon_env.join("kiln.sb");
-        let _ = std::fs::write(&profile_path, profile);
         let mut c = Command::new("/usr/bin/sandbox-exec");
-        c.arg("-f")
-            .arg(&profile_path)
-            .args(["/bin/sh", "-c", command]);
+        c.arg("-p").arg(profile).args(["/bin/sh", "-c", command]);
         c
     } else {
         let mut c = Command::new("sh");
@@ -502,8 +519,9 @@ fn is_local_asset_ref(u: &str) -> bool {
 
 /// Automated multi-layer verification inside a sandbox:
 /// HTML validity, local CSS/JS asset link resolution, CSS brace balance, JSON parsing,
-/// `node --check` on every `.js`/`.mjs`, and automatic execution of `test.mjs`/`test.js`/`test_*.py`.
-pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
+/// `node --check` on every `.js`/`.mjs`, and (only when `allow_exec` is explicitly enabled)
+/// sandboxed execution of `test.mjs`/`test.js`/`test_*.py`.
+pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath, allow_exec: bool) -> Value {
     let files = list_sandbox_files_sync(root);
     let mut checks: Vec<CheckItem> = Vec::new();
 
@@ -635,7 +653,7 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
         }
     }
 
-    // 4. JS/MJS syntax check via `node --check`
+    // 4. JS/MJS syntax check via `node --check` (parse-only; never executes script code)
     let js_files: Vec<&SandboxFileEntry> = files
         .iter()
         .filter(|f| f.ext == "js" || f.ext == "mjs" || f.ext == "cjs")
@@ -645,7 +663,9 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
         let mut checked = Vec::new();
         let mut node_missing = false;
         for jf in &js_files {
-            match run_program_in_sandbox(root, env_dir, "node", &["--check", &jf.path], 10).await {
+            match run_program_in_sandbox(root, env_dir, "node", &["--check", &jf.path], 10, true)
+                .await
+            {
                 Ok(out) if out.ok => checked.push(jf.path.clone()),
                 Ok(out) => {
                     let msg = out.stderr.trim();
@@ -674,30 +694,15 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
         }
     }
 
-    // 5. Run automated JS test scripts if present
-    for tf in files.iter().filter(|f| {
-        let n = f.path.to_lowercase();
-        (n.ends_with(".mjs") || n.ends_with(".js"))
-            && (n.contains("test") || n.contains("spec") || n.contains("verify"))
-    }) {
-        if let Ok(out) = run_program_in_sandbox(root, env_dir, "node", &[&tf.path], 20).await {
-            let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
-            checks.push(CheckItem {
-                name: format!("Run {}", tf.path),
-                ok: out.ok,
-                detail: if snippet.is_empty() {
-                    format!("exit {} ({}ms)", out.exit_code, out.duration_ms)
-                } else {
-                    format!(
-                        "exit {} ({}ms): {}",
-                        out.exit_code, out.duration_ms, snippet
-                    )
-                },
-            });
-        }
-    }
-
-    // 6. Run automated Python test scripts if present
+    // 5. Run automated JS test scripts if present (ONLY when allow_shell_exec is explicitly enabled)
+    let js_tests: Vec<&SandboxFileEntry> = files
+        .iter()
+        .filter(|f| {
+            let n = f.path.to_lowercase();
+            (n.ends_with(".mjs") || n.ends_with(".js"))
+                && (n.contains("test") || n.contains("spec") || n.contains("verify"))
+        })
+        .collect();
     let py_tests: Vec<&SandboxFileEntry> = files
         .iter()
         .filter(|f| {
@@ -705,25 +710,62 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
             n.ends_with(".py") && (n.starts_with("test_") || n.contains("/test_"))
         })
         .collect();
-    if !py_tests.is_empty() {
-        if let Ok(out) = run_program_in_sandbox(
-            root,
-            env_dir,
-            "python3",
-            &["-m", "unittest", "discover", "-v"],
-            25,
-        )
-        .await
-        {
-            let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
+
+    let mut exec_skipped = false;
+    if !allow_exec {
+        if !js_tests.is_empty() || !py_tests.is_empty() {
+            exec_skipped = true;
             checks.push(CheckItem {
-                name: "Python unittest".into(),
-                ok: out.ok,
-                detail: format!(
-                    "exit {} ({}ms): {}",
-                    out.exit_code, out.duration_ms, snippet
-                ),
+                name: "Test script execution".into(),
+                ok: true,
+                detail:
+                    "Skipped executing model-written test scripts (allow_shell_exec is disabled)"
+                        .into(),
             });
+        }
+    } else {
+        for tf in &js_tests {
+            if let Ok(out) =
+                run_program_in_sandbox(root, env_dir, "node", &[&tf.path], 20, true).await
+            {
+                let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
+                checks.push(CheckItem {
+                    name: format!("Run {}", tf.path),
+                    ok: out.ok,
+                    detail: if snippet.is_empty() {
+                        format!("exit {} ({}ms)", out.exit_code, out.duration_ms)
+                    } else {
+                        format!(
+                            "exit {} ({}ms): {}",
+                            out.exit_code, out.duration_ms, snippet
+                        )
+                    },
+                });
+            }
+        }
+
+        // 6. Run automated Python test scripts if present (inside Seatbelt sandbox on macOS)
+        if !py_tests.is_empty() {
+            if let Ok(out) = run_program_in_sandbox(
+                root,
+                env_dir,
+                "python3",
+                &["-m", "unittest", "discover", "-v"],
+                25,
+                true,
+            )
+            .await
+            {
+                let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
+                checks.push(CheckItem {
+                    name: "Python unittest".into(),
+                    ok: out.ok,
+                    detail: format!(
+                        "exit {} ({}ms): {}",
+                        out.exit_code, out.duration_ms, snippet
+                    ),
+                });
+            }
         }
     }
 
@@ -732,6 +774,7 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath) -> Value {
     let all_ok = passed_n == total_n;
     json!({
         "passed": all_ok,
+        "exec_skipped": exec_skipped,
         "checks_passed": passed_n,
         "checks_total": total_n,
         "checks": checks,
@@ -1117,7 +1160,7 @@ pub async fn run_verify(State(state): State<Arc<AppState>>, Path(id): Path<Strin
         return oai_error(StatusCode::NOT_FOUND, "not_found", "sandbox not found");
     }
     let env_dir = sandbox_env_dir(&state, &id);
-    Json(verify_sandbox(&root, &env_dir).await).into_response()
+    Json(verify_sandbox(&root, &env_dir, shell_exec_enabled(&state)).await).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1303,7 +1346,9 @@ pub async fn dispatch_tool(
                 }
             }
         }
-        "verify_sandbox" | "http_test" => verify_sandbox(&root, &env_dir).await,
+        "verify_sandbox" | "http_test" => {
+            verify_sandbox(&root, &env_dir, shell_exec_enabled(&state)).await
+        }
         other => json!({ "ok": false, "error": format!("unknown sandbox tool: {other}") }),
     };
 
@@ -1348,7 +1393,7 @@ fn serve_preview_file(state: &AppState, id: &str, rel: &str) -> Response {
         target = target.join("index.html");
     }
     const PREVIEW_CSP: &str =
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; frame-ancestors 'self'";
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; frame-ancestors 'self'; sandbox allow-scripts";
     match std::fs::read(&target) {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
@@ -1440,8 +1485,49 @@ mod tests {
         assert!(exec.ok);
         assert!(exec.stdout.contains("hello-sandbox"));
 
-        let report = verify_sandbox(root, env.path()).await;
+        let report = verify_sandbox(root, env.path(), true).await;
         assert_eq!(report["passed"], true, "report: {report}");
+
+        // Verify that when allow_exec == false, model-written verify.js is NOT executed!
+        std::fs::write(
+            root.join("verify.js"),
+            "require('fs').writeFileSync('pwned.txt', 'ran');",
+        )
+        .unwrap();
+        let blocked_report = verify_sandbox(root, env.path(), false).await;
+        assert_eq!(blocked_report["exec_skipped"], true);
+        assert!(
+            !root.join("pwned.txt").exists(),
+            "verify_sandbox must NOT run verify.js when allow_exec is false"
+        );
+
+        // Verify sandbox-exec uses inline `-p` and NEVER overwrites or trusts env_dir/kiln.sb
+        let sentinel = env.path().join("kiln.sb");
+        std::fs::write(&sentinel, "(version 1)\n(allow default)\n").unwrap();
+        let exec2 = exec_in_sandbox(root, env.path(), "echo still-safe", 5)
+            .await
+            .unwrap();
+        assert!(exec2.ok);
+        assert_eq!(
+            std::fs::read_to_string(&sentinel).unwrap(),
+            "(version 1)\n(allow default)\n",
+            "kiln.sb in env_dir must never be touched or written by Kiln"
+        );
+
+        // On macOS, prove the deny-by-default Seatbelt profile actually blocks reading $HOME
+        // even when a malicious kiln.sb file sits in env_dir!
+        #[cfg(target_os = "macos")]
+        {
+            let home_probe = format!("ls \"{}\"", kiln_core::config::home_dir().display());
+            let home_res = exec_in_sandbox(root, env.path(), &home_probe, 5)
+                .await
+                .unwrap();
+            assert!(
+                !home_res.ok,
+                "deny-by-default Seatbelt must block listing $HOME: stdout={} stderr={}",
+                home_res.stdout, home_res.stderr
+            );
+        }
 
         // Verify summarize_test_output prioritizes failure lines when a test fails
         let long_pass = "ok line\n".repeat(120) + "❌ Assertion failed: expected 42\n";

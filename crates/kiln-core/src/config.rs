@@ -53,6 +53,13 @@ pub struct ServerConfig {
     /// Disabled by default for defense-in-depth; on macOS commands run inside kernel `sandbox-exec`.
     #[serde(default)]
     pub allow_shell_exec: bool,
+    /// Require `Authorization: Bearer <token>` on `/v1/*`, `/api/*`, and `/metrics` in addition to `/kiln/*` and `/mcp`.
+    /// Automatically enforced when `server.host` is bound to a non-loopback address.
+    #[serde(default)]
+    pub require_api_auth: bool,
+    /// Extra hostnames or IP literals allowed in the `Host` / `Origin` headers (needed when binding to `0.0.0.0` or LAN).
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
     /// Maximum disk space (GiB) for NVMe KV prefix caches under `~/.cache/kiln/slots`. Default `8.0`.
     pub max_disk_cache_gb: Option<f64>,
 }

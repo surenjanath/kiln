@@ -27,7 +27,7 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.13.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.13.1</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
@@ -822,7 +822,7 @@
       <button class="btn fire sm" id="btn-pref-save-default">Save Default</button>
     </div>
     <label class="toggle" style="font-size:12px;color:var(--text-dim);margin-top:6px"><input type="checkbox" id="pref-preload-default" checked> Preload my default model automatically on Kiln startup</label>
-    <label class="toggle" style="font-size:12px;color:var(--fire-1);margin-top:6px" title="Opt-in: enables POST /kiln/sandbox/{id}/exec and MCP kiln_sandbox_exec (jailed via macOS sandbox-exec with network denied)"><input type="checkbox" id="pref-allow-shell"> Enable Sandbox Shell Execution (opt-in · macOS Seatbelt jailed, no network)</label>
+    <label class="toggle" style="font-size:12px;color:var(--fire-1);margin-top:6px" title="Opt-in: enables sandbox command and test execution. On macOS, commands run inside a deny-by-default Seatbelt jail with no network or $HOME access; Windows and Linux run unsandboxed as your user."><input type="checkbox" id="pref-allow-shell"> Enable Sandbox Shell Execution (opt-in · macOS Seatbelt jailed; unsandboxed on Windows/Linux)</label>
   </div>
   <div class="field" style="margin-bottom:14px">
     <label>Color Theme (8 Curated Palettes)</label>

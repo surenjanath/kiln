@@ -1,11 +1,12 @@
 //! Embedded modular web UI assets (`crates/kiln-api/web/`) compiled cleanly into the single `kiln` binary.
 
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::AppState;
@@ -31,20 +32,48 @@ fn static_resp(content_type: &'static str, body: &'static str) -> Response {
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-async fn index_html(State(st): State<Arc<AppState>>) -> Response {
-    let meta = format!("<meta name=\"kiln-token\" content=\"{}\">", st.auth_token);
-    let rendered = INDEX_HTML.replacen("</head>", &format!("{meta}\n</head>"), 1);
-    let cookie = format!(
-        "kiln_session={}; Path=/; HttpOnly; SameSite=Strict",
-        st.auth_token
-    );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::SET_COOKIE, cookie)
-        .body(Body::from(rendered))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+async fn index_html(
+    State(st): State<Arc<AppState>>,
+    ext: Extensions,
+    headers: HeaderMap,
+) -> Response {
+    // Only auto-embed the Kiln auth token and session cookie when the request arrives directly
+    // from a loopback peer (never over LAN or through a reverse proxy with X-Forwarded-For).
+    let forwarded =
+        headers.contains_key("x-forwarded-for") || headers.contains_key(header::FORWARDED);
+    let host_is_loopback = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(crate::security::is_loopback_host);
+    let peer_is_loopback = match ext.get::<ConnectInfo<SocketAddr>>() {
+        Some(ConnectInfo(addr)) => crate::security::is_loopback_ip(addr.ip()),
+        // In-memory unit test `oneshot()` calls have no TCP socket; rely on Host check.
+        None => host_is_loopback,
+    };
+    let inject_token = peer_is_loopback && host_is_loopback && !forwarded;
+
+    if inject_token {
+        let meta = format!("<meta name=\"kiln-token\" content=\"{}\">", st.auth_token);
+        let rendered = INDEX_HTML.replacen("</head>", &format!("{meta}\n</head>"), 1);
+        let cookie = format!(
+            "kiln_session={}; Path=/; HttpOnly; SameSite=Strict",
+            st.auth_token
+        );
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::SET_COOKIE, cookie)
+            .body(Body::from(rendered))
+            .unwrap_or_else(|_| Response::new(Body::empty()))
+    } else {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(INDEX_HTML))
+            .unwrap_or_else(|_| Response::new(Body::empty()))
+    }
 }
 
 pub fn routes() -> Router<Arc<AppState>> {

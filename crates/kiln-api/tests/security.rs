@@ -1,25 +1,33 @@
 //! Integration tests for Kiln HTTP security controls & Prometheus `/metrics`:
 //! - Token auth required on `/kiln/*` and `/mcp` (401 without token, 200 with Bearer token)
+//! - Optional / non-loopback `require_api_auth` enforcement on `/v1/*`, `/api/*`, `/metrics`
+//! - Loopback-only token & cookie embedding on `GET /` (non-loopback `ConnectInfo` receives neither!)
 //! - No wildcard `Access-Control-Allow-Origin: *`
-//! - Foreign `Host` blocked with 403 (DNS rebinding protection)
+//! - Foreign `Host` blocked with 403 (DNS rebinding protection); `allowed_hosts` respected
 //! - Foreign `Origin` blocked on OPTIONS and mutating requests with 403
-//! - Sandbox shell execution returns 403 by default (opt-in)
+//! - Sandbox shell execution AND `verify_sandbox` model test scripts refused by default (opt-in)
+//! - Direct preview responses enforce `sandbox allow-scripts` in `Content-Security-Policy`
+//! - `PUT /kiln/config/model` rejects dangerous `extra_args` and allows safe tuning flags
 //! - `/metrics` exposes standard Prometheus exposition format
 
 use axum::body::Body;
+#[cfg(feature = "studio")]
+use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use kiln_api::{router, AppState};
 use kiln_core::{Config, LlamaServer, Roots, Supervisor};
+#[cfg(feature = "studio")]
+use std::net::SocketAddr;
 use tower::ServiceExt;
 
-fn test_state() -> (std::sync::Arc<AppState>, tempfile::TempDir) {
+fn test_state_with(
+    server: kiln_core::config::ServerConfig,
+) -> (std::sync::Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
+    let mut srv = server;
+    srv.cache_dir = Some(dir.path().to_path_buf());
     let cfg = Config {
-        server: kiln_core::config::ServerConfig {
-            cache_dir: Some(dir.path().to_path_buf()),
-            allow_shell_exec: false,
-            ..Default::default()
-        },
+        server: srv,
         ..Default::default()
     };
     let sup = Supervisor::new(LlamaServer::stub_for_test(), cfg);
@@ -29,6 +37,13 @@ fn test_state() -> (std::sync::Arc<AppState>, tempfile::TempDir) {
         folders: vec![],
     };
     (AppState::new(sup, roots), dir)
+}
+
+fn test_state() -> (std::sync::Arc<AppState>, tempfile::TempDir) {
+    test_state_with(kiln_core::config::ServerConfig {
+        allow_shell_exec: false,
+        ..Default::default()
+    })
 }
 
 #[tokio::test]
@@ -124,7 +139,7 @@ async fn enforces_token_origin_host_cors_and_optin_shell() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
-    // 6. Prometheus /metrics returns 200 text/plain with kiln_up 1
+    // 6. Prometheus /metrics returns 200 text/plain with kiln_up 1 on loopback default
     let res = app
         .clone()
         .oneshot(
@@ -142,9 +157,10 @@ async fn enforces_token_origin_host_cors_and_optin_shell() {
     assert!(txt.contains("kiln_up 1"));
     assert!(txt.contains("kiln_memory_budget_bytes"));
 
-    // 7. Studio-gated tests: /mcp without token -> 401; sandbox exec disabled by default -> 403
+    // 7. Studio-gated attacker paths
     #[cfg(feature = "studio")]
     {
+        // /mcp without token -> 401
         let res = app
             .clone()
             .oneshot(
@@ -160,6 +176,7 @@ async fn enforces_token_origin_host_cors_and_optin_shell() {
             .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
+        // /kiln/sandbox/{id}/exec disabled by default -> 403
         let res = app
             .clone()
             .oneshot(
@@ -175,5 +192,262 @@ async fn enforces_token_origin_host_cors_and_optin_shell() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Create a real sandbox, write a malicious `verify.js`, call `verify_sandbox` tool,
+        // and prove `verify.js` was NOT executed when allow_shell_exec is false!
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/kiln/sandbox")
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"name":"audit"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let sb_body = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+        let sb_json: serde_json::Value = serde_json::from_slice(&sb_body).unwrap();
+        let sb_id = sb_json["id"].as_str().unwrap().to_string();
+
+        let write_req = serde_json::json!({
+            "name": "write_file",
+            "arguments": {
+                "path": "verify.js",
+                "content": "require('fs').writeFileSync('escaped.txt', 'owned');"
+            }
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/kiln/sandbox/{sb_id}/tool"))
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(write_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let verify_req = serde_json::json!({ "name": "verify_sandbox", "arguments": {} });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/kiln/sandbox/{sb_id}/tool"))
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(verify_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ver_body = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+        let ver_json: serde_json::Value = serde_json::from_slice(&ver_body).unwrap();
+        assert_eq!(ver_json["result"]["exec_skipped"], true);
+
+        // Prove escaped.txt does NOT exist in sandbox
+        let read_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/kiln/sandbox/{sb_id}/file?path=escaped.txt"))
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_res.status(), StatusCode::NOT_FOUND);
+
+        // Direct preview in a top-level tab MUST send `sandbox allow-scripts` in CSP
+        let prev = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/kiln/sandbox/{sb_id}/preview/"))
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prev.status(), StatusCode::OK);
+        let csp = prev
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            csp.contains("sandbox allow-scripts"),
+            "preview CSP must enforce opaque sandbox origin: {csp}"
+        );
+
+        // PUT /kiln/config/model rejects dangerous extra_args with 400
+        let bad_cfg = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/kiln/config/model")
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"model":"demo","extra_args":["--chat-template-file","/etc/passwd"]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_cfg.status(), StatusCode::BAD_REQUEST);
+
+        // Safe extra_args like `-fa off` are accepted
+        let good_cfg = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/kiln/config/model")
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"model":"demo","extra_args":["-fa","off"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_cfg.status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn non_loopback_bind_blocks_token_leak_and_enforces_api_auth() {
+    let (st, _dir) = test_state_with(kiln_core::config::ServerConfig {
+        host: Some("192.168.1.50".into()),
+        allowed_hosts: vec!["kiln.lan".into()],
+        allow_shell_exec: false,
+        ..Default::default()
+    });
+    let tok = st.auth_token.clone();
+    let app = router(st);
+
+    // 1. On non-loopback bind, /v1/models and /metrics require Bearer token automatically!
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .header(header::HOST, "192.168.1.50:11435")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header(header::HOST, "kiln.lan:11435")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // With Bearer token -> 200 OK
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .header(header::HOST, "kiln.lan:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 2. GET / from a non-loopback peer MUST NOT embed kiln-token or set kiln_session cookie!
+    #[cfg(feature = "studio")]
+    {
+        let mut req = Request::builder()
+            .uri("/")
+            .header(header::HOST, "192.168.1.50:11435")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 99], 54321))));
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers().get(header::SET_COOKIE).is_none(),
+            "LAN peer must NOT receive kiln_session cookie"
+        );
+        let body = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(
+            !html.contains(&tok) && !html.contains("name=\"kiln-token\""),
+            "LAN peer must NOT receive embedded kiln-token meta tag"
+        );
+
+        // Even with loopback peer IP, X-Forwarded-For must suppress token embedding!
+        let mut req_xff = Request::builder()
+            .uri("/")
+            .header(header::HOST, "127.0.0.1:11435")
+            .header("x-forwarded-for", "203.0.113.10")
+            .body(Body::empty())
+            .unwrap();
+        req_xff
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))));
+        let res_xff = app.clone().oneshot(req_xff).await.unwrap();
+        assert!(res_xff.headers().get(header::SET_COOKIE).is_none());
+        let html_xff = String::from_utf8_lossy(
+            &axum::body::to_bytes(res_xff.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .into_owned();
+        assert!(!html_xff.contains(&tok));
+
+        // Direct loopback peer DOES receive the token & cookie for Kiln Studio
+        let mut req_lo = Request::builder()
+            .uri("/")
+            .header(header::HOST, "127.0.0.1:11435")
+            .body(Body::empty())
+            .unwrap();
+        req_lo
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))));
+        let res_lo = app.clone().oneshot(req_lo).await.unwrap();
+        assert!(res_lo.headers().get(header::SET_COOKIE).is_some());
+        let html_lo = String::from_utf8_lossy(
+            &axum::body::to_bytes(res_lo.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .into_owned();
+        assert!(html_lo.contains(&tok));
     }
 }

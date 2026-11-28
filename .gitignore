@@ -3,4 +3,6 @@ dist/
 Kiln.app/
 *.log
 .DS_Store
+__pycache__/
+bench/__pycache__/
 

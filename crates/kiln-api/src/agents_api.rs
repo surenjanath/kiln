@@ -527,6 +527,19 @@ pub async fn update_model_config(
     State(st): State<Arc<AppState>>,
     Json(req): Json<ModelOverrideReq>,
 ) -> Response {
+    if let Err(e) = crate::security::validate_llama_extra_args(&req.ov.extra_args) {
+        return oai_error(StatusCode::BAD_REQUEST, "invalid_request_error", e);
+    }
+    if let Some(ref draft) = req.ov.draft_model {
+        let d = draft.trim();
+        if d.starts_with('-') {
+            return oai_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "draft_model cannot start with '-'",
+            );
+        }
+    }
     let cfg = st.sup.set_model_override(&req.model, req.ov);
     let path = Config::default_path(&home_dir());
     let saved = cfg.save(&path).is_ok();

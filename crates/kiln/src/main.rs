@@ -203,7 +203,7 @@ fn main() -> Result<()> {
 }
 
 async fn serve(
-    config: Config,
+    mut config: Config,
     roots: Roots,
     host: Option<String>,
     port: Option<u16>,
@@ -212,7 +212,19 @@ async fn serve(
     let host = host
         .or(config.server.host.clone())
         .unwrap_or_else(|| "127.0.0.1".into());
+    config.server.host = Some(host.clone());
     let port = port.or(config.server.port).unwrap_or(11435);
+    if !kiln_api::security::is_loopback_host(&host) {
+        tracing::warn!(
+            host = %host,
+            "binding beyond loopback: /v1/*, /api/*, and /metrics now require `Authorization: Bearer <token>`, and GET / will NOT auto-embed the auth token for non-loopback peers"
+        );
+        if (host == "0.0.0.0" || host == "::") && config.server.allowed_hosts.is_empty() {
+            tracing::warn!(
+                "server.host is {host} with empty server.allowed_hosts: non-loopback Host headers will be rejected by DNS-rebinding protection until you add allowed hostnames/IPs to `server.allowed_hosts` in kiln.toml"
+            );
+        }
+    }
     let mut preloads = config.server.preload.clone();
     preloads.extend(cli_preload);
     let llama = LlamaServer::discover(config.server.llama_server.as_deref())?;
@@ -273,9 +285,12 @@ async fn serve(
         "kiln {} listening on http://{addr} (OpenAI API: /v1 · Ollama API: /api)",
         kiln_api::VERSION
     );
-    axum::serve(listener, kiln_api::router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        kiln_api::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     tracing::info!("shutting down backends");
     sup.shutdown().await;
     Ok(())
