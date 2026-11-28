@@ -466,11 +466,7 @@ pub async fn validate_public_url(raw: &str) -> Result<reqwest::Url, String> {
 /// Build an Apple Seatbelt SBPL profile for `/usr/bin/sandbox-exec` restricting writes to the
 /// sandbox directory, blocking all network access, and denying reads to sensitive credential folders.
 pub fn macos_seatbelt_profile(root: &Path, env_dir: &Path, home: &Path) -> String {
-    let esc = |p: &Path| {
-        p.to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    };
+    let esc = |p: &Path| p.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
     let root_s = esc(root);
     let env_s = esc(env_dir);
     let ssh_s = esc(&home.join(".ssh"));
