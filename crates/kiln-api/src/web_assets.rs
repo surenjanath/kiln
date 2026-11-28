@@ -14,9 +14,11 @@ use crate::AppState;
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 const JS_CORE: &str = include_str!("../web/js/core.js");
+const JS_CHAT_UI: &str = include_str!("../web/js/chat_ui.js");
 const JS_CHAT: &str = include_str!("../web/js/chat.js");
 const JS_GEMS: &str = include_str!("../web/js/gems.js");
 const JS_SWARM_DIAGRAM: &str = include_str!("../web/js/swarm_diagram.js");
+const JS_SWARM_SANDBOX: &str = include_str!("../web/js/swarm_sandbox.js");
 const JS_SWARM: &str = include_str!("../web/js/swarm.js");
 const JS_ARENA: &str = include_str!("../web/js/arena.js");
 const JS_KB: &str = include_str!("../web/js/kb.js");
@@ -96,6 +98,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(|| async { static_resp("application/javascript; charset=utf-8", JS_CORE) }),
         )
         .route(
+            "/assets/js/chat_ui.js",
+            get(|| async { static_resp("application/javascript; charset=utf-8", JS_CHAT_UI) }),
+        )
+        .route(
             "/assets/js/chat.js",
             get(|| async { static_resp("application/javascript; charset=utf-8", JS_CHAT) }),
         )
@@ -107,6 +113,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/assets/js/swarm_diagram.js",
             get(|| async {
                 static_resp("application/javascript; charset=utf-8", JS_SWARM_DIAGRAM)
+            }),
+        )
+        .route(
+            "/assets/js/swarm_sandbox.js",
+            get(|| async {
+                static_resp("application/javascript; charset=utf-8", JS_SWARM_SANDBOX)
             }),
         )
         .route(

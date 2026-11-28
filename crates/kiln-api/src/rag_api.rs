@@ -376,6 +376,88 @@ fn encode_query(s: &str) -> String {
     out
 }
 
+/// Auto-discover a local GGUF embedding model in the registry (e.g. `nomic-embed-text`, `bge-*`,
+/// `mxbai-embed-*`, `all-minilm`, or any GGUF with embedding metadata).
+pub async fn find_local_embed_model(
+    st: &AppState,
+    preferred: Option<&str>,
+) -> Option<kiln_core::Model> {
+    if let Some(name) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(m) = st.resolve(name).await.filter(|m| m.servable()) {
+            return Some(m);
+        }
+    }
+    let reg = st.registry.read().await;
+    for m in reg.models.values() {
+        if !m.servable() {
+            continue;
+        }
+        let low = m.name.to_ascii_lowercase();
+        let name_match = low.contains("embed")
+            || low.contains("bge-")
+            || low.contains("minilm")
+            || low.contains("nomic")
+            || low.contains("gte-");
+        if name_match {
+            return Some(m.clone());
+        }
+        if let Some(path) = &m.path {
+            if kiln_core::gguf::read_metadata(path)
+                .map(|g| g.is_embedding())
+                .unwrap_or(false)
+            {
+                return Some(m.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Compute local dense embeddings via Kiln's own `llama-server` embedding backend (`/v1/embeddings`).
+/// Returns `None` gracefully when no local embedding model is installed.
+pub async fn compute_local_embeddings(
+    st: &AppState,
+    inputs: &[String],
+    preferred_model: Option<&str>,
+) -> Option<(String, Vec<Vec<f32>>)> {
+    if inputs.is_empty() {
+        return None;
+    }
+    let model = find_local_embed_model(st, preferred_model).await?;
+    let lease = st.sup.acquire(&model).await.ok()?;
+    let mut out = Vec::with_capacity(inputs.len());
+    // Embed in bounded batches of 32 chunks so large docs don't exceed embedding context limits.
+    for batch in inputs.chunks(32) {
+        let resp = st
+            .client
+            .post(format!("{}/v1/embeddings", lease.base_url()))
+            .json(&json!({ "model": model.name, "input": batch }))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let v: Value = resp.json().await.ok()?;
+        let data = v.get("data").and_then(Value::as_array)?;
+        if data.len() != batch.len() {
+            return None;
+        }
+        for item in data {
+            let emb = item.get("embedding").and_then(Value::as_array)?;
+            let vec_f32: Vec<f32> = emb
+                .iter()
+                .filter_map(|x| x.as_f64().map(|f| f as f32))
+                .collect();
+            if vec_f32.is_empty() {
+                return None;
+            }
+            out.push(vec_f32);
+        }
+    }
+    Some((model.name, out))
+}
+
 pub async fn list_collections(State(st): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "collections": st.kb.list() }))
 }
@@ -458,6 +540,8 @@ pub struct AddDocReq {
     pub content: String,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub embed_model: Option<String>,
 }
 
 pub async fn add_doc(
@@ -470,9 +554,20 @@ pub async fn add_doc(
     } else {
         req.source
     };
-    match st.kb.add_document(&id, &req.name, &source, &req.content) {
+    let preview_chunks = kiln_core::rag::chunk_text(req.content.trim(), 900, 120);
+    let texts: Vec<String> = preview_chunks.iter().map(|c| c.text.clone()).collect();
+    let preferred = req
+        .embed_model
+        .or_else(|| st.kb.embedding_model_for(std::slice::from_ref(&id)));
+    let embeddings = compute_local_embeddings(&st, &texts, preferred.as_deref()).await;
+    let embedded = embeddings.is_some();
+    match st
+        .kb
+        .add_document_with_embeddings(&id, &req.name, &source, &req.content, embeddings)
+    {
         Ok(doc) => Json(json!({
             "ok": true,
+            "hybrid_embedded": embedded,
             "doc": {
                 "id": doc.id,
                 "name": doc.name,
@@ -535,10 +630,19 @@ pub async fn ingest_url(
     } else {
         req.name.trim().to_string()
     };
-    match st.kb.add_document(&id, &title, req.url.trim(), &text) {
+    let preview_chunks = kiln_core::rag::chunk_text(text.trim(), 900, 120);
+    let texts: Vec<String> = preview_chunks.iter().map(|c| c.text.clone()).collect();
+    let preferred = st.kb.embedding_model_for(std::slice::from_ref(&id));
+    let embeddings = compute_local_embeddings(&st, &texts, preferred.as_deref()).await;
+    let embedded = embeddings.is_some();
+    match st
+        .kb
+        .add_document_with_embeddings(&id, &title, req.url.trim(), &text, embeddings)
+    {
         Ok(doc) => Json(json!({
             "ok": true,
             "http_status": status,
+            "hybrid_embedded": embedded,
             "doc": {
                 "id": doc.id,
                 "name": doc.name,
@@ -563,20 +667,84 @@ pub struct QueryKbReq {
     pub collections: Vec<String>,
     #[serde(default = "default_top_k")]
     pub top_k: usize,
+    #[serde(default)]
+    pub embed_model: Option<String>,
 }
 fn default_top_k() -> usize {
     5
 }
 
 pub async fn query_kb(State(st): State<Arc<AppState>>, Json(req): Json<QueryKbReq>) -> Json<Value> {
-    let hits = st.kb.search(&req.collections, &req.query, req.top_k);
+    let preferred = req
+        .embed_model
+        .or_else(|| st.kb.embedding_model_for(&req.collections));
+    let q_emb = if preferred.is_some() {
+        compute_local_embeddings(&st, std::slice::from_ref(&req.query), preferred.as_deref())
+            .await
+            .and_then(|(_, mut vecs)| vecs.pop())
+    } else {
+        None
+    };
+    let hybrid = q_emb.is_some();
+    let hits = st
+        .kb
+        .search_hybrid(&req.collections, &req.query, q_emb.as_deref(), req.top_k);
     let context = format_rag_context(&hits);
     Json(json!({
         "query": req.query,
+        "hybrid": hybrid,
         "count": hits.len(),
         "hits": hits,
         "context": context,
     }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct ReembedReq {
+    #[serde(default)]
+    pub embed_model: Option<String>,
+}
+
+/// `POST /kiln/kb/{id}/embed` — backfill local embedding vectors for all chunks in a collection.
+pub async fn embed_collection(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Option<Json<ReembedReq>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let Some(col) = st.kb.get(&id) else {
+        return oai_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("collection '{id}' not found"),
+        );
+    };
+    let preferred = req.embed_model.or(col.embedding_model.clone());
+    let mut updated_chunks = 0usize;
+    let mut used_model = String::new();
+    for doc in &col.docs {
+        let texts: Vec<String> = doc.chunks.iter().map(|c| c.text.clone()).collect();
+        let Some((model_name, vecs)) =
+            compute_local_embeddings(&st, &texts, preferred.as_deref()).await
+        else {
+            return oai_error(
+                StatusCode::BAD_REQUEST,
+                "embed_model_unavailable",
+                "No local GGUF embedding model found (pull one such as nomic-embed-text or bge-small-en-v1.5)",
+            );
+        };
+        used_model = model_name.clone();
+        if let Ok(n) = st.kb.set_doc_embeddings(&id, &doc.id, &model_name, vecs) {
+            updated_chunks += n;
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "collection_id": id,
+        "embedding_model": used_model,
+        "embedded_chunks": updated_chunks,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]

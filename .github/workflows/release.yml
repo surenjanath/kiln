@@ -188,7 +188,7 @@ jobs:
           **Prerequisite:** Install \`llama.cpp\` (\`brew install llama.cpp\` on macOS) so \`llama-server\` is on your PATH. Kiln reads your existing Ollama and Hugging Face GGUF models in-place with zero copies.
 
           **macOS (Apple Silicon & Intel):**
-          Unzip \`Kiln-$VERSION-macos-universal.zip\` and move \`Kiln.app\` to \`/Applications\` (or run \`./Kiln.app/Contents/MacOS/kiln install\`). Since the app is not notarized, right-click \`Kiln.app\` → **Open** on first launch. It sits in your menu bar with a glowing 🔥 Fire icon and opens Kiln Studio at \`http://127.0.0.1:11435/\`.
+          Unzip \`Kiln-$VERSION-macos-universal.zip\` and move \`Kiln.app\` to \`/Applications\` (or run \`./Kiln.app/Contents/MacOS/kiln install\`). Signed and notarized automatically when Apple Developer secrets are configured (for ad-hoc community builds, right-click \`Kiln.app\` → **Open** on first launch). It sits in your menu bar with a glowing 🔥 Fire icon and opens Kiln Studio at \`http://127.0.0.1:11435/\`.
 
           **Linux x64:**
           Extract \`Kiln-$VERSION-linux-x64.tar.gz\` and place \`kiln\` on your PATH (e.g. \`~/.local/bin/kiln\`), then run \`kiln serve\`.

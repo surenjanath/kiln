@@ -429,7 +429,19 @@ pub async fn run_tool(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -
             .filter(|s| !s.trim().is_empty())
             .map(|s| vec![s.trim().to_string()])
             .unwrap_or_default();
-        let hits = st.kb.search(&cols, query, top_k);
+        let preferred = st.kb.embedding_model_for(&cols);
+        let q_emb = if preferred.is_some() {
+            crate::rag_api::compute_local_embeddings(
+                &st,
+                &[query.to_string()],
+                preferred.as_deref(),
+            )
+            .await
+            .and_then(|(_, mut v)| v.pop())
+        } else {
+            None
+        };
+        let hits = st.kb.search_hybrid(&cols, query, q_emb.as_deref(), top_k);
         let output = if hits.is_empty() {
             "No matching excerpts found in local Knowledge Base.".into()
         } else {
@@ -447,19 +459,52 @@ fn chats_store_path() -> std::path::PathBuf {
     home_dir().join(".config/kiln/chats.json")
 }
 
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn read_chats_locked(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_chats_locked(path: &std::path::Path, chats: &[Value]) -> std::io::Result<()> {
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let text = serde_json::to_string(chats)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text.as_bytes())?;
+    std::fs::rename(&tmp, path)
+}
+
+fn chat_updated_at(v: &Value) -> u64 {
+    v.get("updated_at")
+        .or_else(|| v.get("updatedAt"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn chat_msg_len(v: &Value) -> usize {
+    v.get("messages")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
 /// `GET /kiln/chats` — load persistent server-side Chat history from `~/.config/kiln/chats.json`.
 pub async fn list_chats() -> Json<Value> {
     let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = chats_store_path();
-    let chats: Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(|v: &Value| v.is_array())
-        .unwrap_or_else(|| json!([]));
+    let chats = read_chats_locked(&path);
     Json(json!({ "path": path, "chats": chats }))
 }
 
-/// `PUT /kiln/chats` — persist Chat history atomically with locking to `~/.config/kiln/chats.json`.
+/// `PUT /kiln/chats` — merge-safe bulk sync to `~/.config/kiln/chats.json` (never clobbers newer chats from another tab).
 pub async fn save_chats(Json(body): Json<Value>) -> Response {
     let Some(arr) = body.get("chats").and_then(Value::as_array) else {
         return oai_error(
@@ -468,40 +513,178 @@ pub async fn save_chats(Json(body): Json<Value>) -> Response {
             "missing \"chats\" array",
         );
     };
-    let trimmed: Vec<Value> = arr.iter().take(60).cloned().collect();
-    let text = match serde_json::to_string(&trimmed) {
-        Ok(s) => s,
-        Err(e) => {
-            return oai_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                format!("serialize chats: {e}"),
-            )
+    let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = chats_store_path();
+    let existing = read_chats_locked(&path);
+
+    let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for c in existing {
+        if let Some(id) = c.get("id").and_then(Value::as_str) {
+            order.push(id.to_string());
+            by_id.insert(id.to_string(), c);
         }
-    };
-    if text.len() > 12 * 1024 * 1024 {
+    }
+    let now = now_millis();
+    for raw in arr.iter().take(60) {
+        let Some(id) = raw.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut incoming = raw.clone();
+        let in_ts = chat_updated_at(&incoming);
+        if in_ts == 0 {
+            if let Some(obj) = incoming.as_object_mut() {
+                obj.insert("updated_at".into(), json!(now));
+            }
+        }
+        let replace = match by_id.get(id) {
+            None => true,
+            Some(ex) => {
+                let ex_ts = chat_updated_at(ex);
+                let in_eff = chat_updated_at(&incoming);
+                if ex_ts > 0 && in_eff < ex_ts {
+                    false
+                } else if ex_ts == in_eff {
+                    chat_msg_len(&incoming) >= chat_msg_len(ex)
+                } else {
+                    true
+                }
+            }
+        };
+        if !by_id.contains_key(id) {
+            order.insert(0, id.to_string());
+        }
+        if replace {
+            by_id.insert(id.to_string(), incoming);
+        }
+    }
+
+    let mut merged: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in order {
+        if seen.insert(id.clone()) {
+            if let Some(v) = by_id.remove(&id) {
+                merged.push(v);
+            }
+        }
+    }
+    merged.sort_by_key(|v| std::cmp::Reverse(chat_updated_at(v)));
+    merged.truncate(60);
+
+    let approx_len = serde_json::to_string(&merged).map_or(0, |s| s.len());
+    if approx_len > 12 * 1024 * 1024 {
         return oai_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "invalid_request_error",
             "chats payload exceeds 12 MiB",
         );
     }
-    let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = chats_store_path();
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if let Err(e) =
-        std::fs::write(&tmp, text.as_bytes()).and_then(|()| std::fs::rename(&tmp, &path))
-    {
+    if let Err(e) = write_chats_locked(&path, &merged) {
         return oai_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "io_error",
             format!("save chats: {e}"),
         );
     }
-    Json(json!({ "ok": true, "count": trimmed.len(), "path": path })).into_response()
+    Json(json!({ "ok": true, "count": merged.len(), "path": path, "chats": merged }))
+        .into_response()
+}
+
+/// `PUT /kiln/chats/{id}` — save a single chat with optimistic concurrency control (`expected_updated_at`).
+/// Returns `409 Conflict` with the fresher `server_chat` if another tab wrote a newer version.
+pub async fn upsert_chat(Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    let id = id.trim().to_string();
+    if id.is_empty() || id.len() > 128 {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "invalid chat id",
+        );
+    }
+    let expected_updated_at = body.get("expected_updated_at").and_then(Value::as_u64);
+    let mut chat = body.get("chat").cloned().unwrap_or(body);
+    let Some(obj) = chat.as_object_mut() else {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "chat payload must be a JSON object",
+        );
+    };
+    obj.insert("id".into(), json!(id));
+
+    let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = chats_store_path();
+    let mut all = read_chats_locked(&path);
+
+    if let Some(existing) = all
+        .iter()
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+    {
+        let server_ts = chat_updated_at(existing);
+        if let Some(exp) = expected_updated_at {
+            if server_ts > exp {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": {
+                            "type": "conflict",
+                            "code": 409,
+                            "message": "chat was updated in another tab (stale updated_at)"
+                        },
+                        "server_updated_at": server_ts,
+                        "server_chat": existing,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let prev_ts = all
+        .iter()
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .map_or(0, chat_updated_at);
+    let new_ts = now_millis().max(prev_ts + 1);
+    obj.insert("updated_at".into(), json!(new_ts));
+
+    if let Some(pos) = all
+        .iter()
+        .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+    {
+        all[pos] = chat.clone();
+    } else {
+        all.insert(0, chat.clone());
+    }
+    all.truncate(60);
+
+    if let Err(e) = write_chats_locked(&path, &all) {
+        return oai_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "io_error",
+            format!("save chat: {e}"),
+        );
+    }
+    Json(json!({ "ok": true, "id": id, "updated_at": new_ts, "chat": chat })).into_response()
+}
+
+/// `DELETE /kiln/chats/{id}` — atomically remove a single chat without touching other tabs' chats.
+pub async fn delete_chat(Path(id): Path<String>) -> Response {
+    let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = chats_store_path();
+    let mut all = read_chats_locked(&path);
+    let before = all.len();
+    all.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
+    let deleted = all.len() != before;
+    if deleted {
+        if let Err(e) = write_chats_locked(&path, &all) {
+            return oai_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "io_error",
+                format!("delete chat: {e}"),
+            );
+        }
+    }
+    Json(json!({ "ok": true, "id": id, "deleted": deleted })).into_response()
 }
 
 /// `GET /kiln/config` — return live server & per-model tuning configuration.
@@ -568,6 +751,11 @@ pub async fn update_server_config(
     State(st): State<Arc<AppState>>,
     Json(req): Json<ServerConfigReq>,
 ) -> Response {
+    if req.allow_shell_exec == Some(true) {
+        if let Err(reason) = crate::sandbox::os_sandbox_available() {
+            return oai_error(StatusCode::BAD_REQUEST, "sandbox_unavailable", reason);
+        }
+    }
     let cfg = st.sup.set_server_defaults(
         req.default_model.clone(),
         req.preload_default,

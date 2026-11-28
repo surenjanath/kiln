@@ -11,7 +11,7 @@
 use crate::registry::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -230,10 +230,78 @@ impl Telemetry {
     }
 }
 
-/// Manages slot pinning, shared-prefix single-flight warming, and disk KV cache for one backend.
+struct FairWaiter {
+    id: u64,
+    client_id: String,
+    session_key: u64,
+    notify: Arc<Notify>,
+    granted: bool,
+}
+
+#[derive(Default)]
+struct FairState {
+    next_id: u64,
+    active_by_client: HashMap<String, usize>,
+    waiters: VecDeque<FairWaiter>,
+}
+
+impl FairState {
+    fn inc_active(&mut self, client_id: &str) {
+        *self
+            .active_by_client
+            .entry(client_id.to_string())
+            .or_insert(0) += 1;
+    }
+
+    fn dec_active(&mut self, client_id: &str) {
+        if let Some(cnt) = self.active_by_client.get_mut(client_id) {
+            if *cnt <= 1 {
+                self.active_by_client.remove(client_id);
+            } else {
+                *cnt -= 1;
+            }
+        }
+    }
+
+    fn has_other_granted(&self, my_id: Option<u64>) -> bool {
+        self.waiters
+            .iter()
+            .any(|w| w.granted && Some(w.id) != my_id)
+    }
+
+    fn wake_fairest(&mut self, freed_session: Option<u64>) {
+        // Pick the waiting client with the FEWEST currently active slots so one client
+        // streaming burst requests cannot starve other agents across the parallel slots.
+        // Ties break by matching the freed slot's session affinity, then FIFO arrival id.
+        let best_idx = self
+            .waiters
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.granted)
+            .min_by_key(|(_, w)| {
+                let active = self
+                    .active_by_client
+                    .get(&w.client_id)
+                    .copied()
+                    .unwrap_or(0);
+                let affinity_miss = freed_session != Some(w.session_key);
+                (active, affinity_miss, w.id)
+            })
+            .map(|(i, _)| i);
+        if let Some(i) = best_idx {
+            if let Some(w) = self.waiters.get_mut(i) {
+                w.granted = true;
+                w.notify.notify_one();
+            }
+        }
+    }
+}
+
+/// Manages slot pinning, per-client fairness scheduling, shared-prefix single-flight warming,
+/// and disk KV cache for one backend.
 pub struct SlotRouter {
     slots: StdMutex<Vec<SlotEntry>>,
-    notify: Notify,
+    fair: StdMutex<FairState>,
     prefix_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     slot_dir: Option<PathBuf>,
     max_disk_cache_bytes: u64,
@@ -243,19 +311,45 @@ pub struct SlotRouter {
 /// RAII guard holding a pinned `id_slot` for the lifetime of an upstream request/stream.
 pub struct SlotGuard {
     pub id_slot: usize,
+    client_id: String,
     router: Arc<SlotRouter>,
 }
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        {
-            let mut slots = self.router.slots.lock().unwrap();
-            if let Some(s) = slots.get_mut(self.id_slot) {
-                s.busy = false;
-                s.last_used = Some(Instant::now());
+        let mut slots = self.router.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fair = self.router.fair.lock().unwrap_or_else(|e| e.into_inner());
+        let freed_session = if let Some(s) = slots.get_mut(self.id_slot) {
+            s.busy = false;
+            s.last_used = Some(Instant::now());
+            s.session_key
+        } else {
+            None
+        };
+        fair.dec_active(&self.client_id);
+        fair.wake_fairest(freed_session);
+    }
+}
+
+struct WaiterCleanup<'a> {
+    router: &'a SlotRouter,
+    waiter_id: Option<u64>,
+}
+
+impl Drop for WaiterCleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(wid) = self.waiter_id.take() {
+            let mut fair = self.router.fair.lock().unwrap_or_else(|e| e.into_inner());
+            let mut was_granted = false;
+            if let Some(pos) = fair.waiters.iter().position(|w| w.id == wid) {
+                if let Some(w) = fair.waiters.remove(pos) {
+                    was_granted = w.granted;
+                }
+            }
+            if was_granted {
+                fair.wake_fairest(None);
             }
         }
-        self.router.notify.notify_one();
     }
 }
 
@@ -284,7 +378,7 @@ impl SlotRouter {
         let slots = (0..n).map(|_| SlotEntry::default()).collect();
         Arc::new(Self {
             slots: StdMutex::new(slots),
-            notify: Notify::new(),
+            fair: StdMutex::new(FairState::default()),
             prefix_locks: StdMutex::new(HashMap::new()),
             slot_dir,
             max_disk_cache_bytes: max_disk_cache_bytes.max(64 << 20),
@@ -296,8 +390,16 @@ impl SlotRouter {
         self.slot_dir.as_deref()
     }
 
+    pub fn queued_waiters(&self) -> usize {
+        self.fair
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiters
+            .len()
+    }
+
     pub fn slot_states(&self) -> Vec<SlotInfo> {
-        let slots = self.slots.lock().unwrap();
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots
             .iter()
             .enumerate()
@@ -314,23 +416,40 @@ impl SlotRouter {
     fn prefix_lock(&self, key: &str) -> Arc<AsyncMutex<()>> {
         self.prefix_locks
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(key.to_string())
             .or_insert_with(|| Arc::new(AsyncMutex::new(())))
             .clone()
     }
 
-    /// Acquire the best slot for `plan`, waiting if all slots are currently busy, and automatically
-    /// warm or restore a shared prefix from NVMe disk cache when beneficial.
+    /// Acquire the best slot for `plan`, using `session_key` as the default fairness client ID.
     pub async fn prepare(
         self: &Arc<Self>,
         client: &reqwest::Client,
         base_url: &str,
         plan: &PrefixPlan,
     ) -> SlotGuard {
-        let (slot_id, kind) = self.acquire_slot(plan).await;
+        self.prepare_for_client(client, base_url, plan, None).await
+    }
+
+    /// Acquire the best slot for `plan` under per-client fairness scheduling (`client_id`),
+    /// and automatically warm or restore a shared prefix from NVMe disk cache when beneficial.
+    pub async fn prepare_for_client(
+        self: &Arc<Self>,
+        client: &reqwest::Client,
+        base_url: &str,
+        plan: &PrefixPlan,
+        client_id: Option<&str>,
+    ) -> SlotGuard {
+        let cid = client_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("sess:{:016x}", plan.session_key));
+        let (slot_id, kind) = self.acquire_slot(plan, &cid).await;
         let guard = SlotGuard {
             id_slot: slot_id,
+            client_id: cid,
             router: self.clone(),
         };
 
@@ -356,10 +475,8 @@ impl SlotRouter {
                     .fetch_add(1, Ordering::Relaxed);
                 return guard;
             }
-            // Single-flight lock on this prefix so concurrent agents never duplicate prefill!
             let lock = self.prefix_lock(&shared.key);
             let _pfx_guard = lock.lock().await;
-            // Another agent may have warmed and saved this prefix while we waited.
             if file_path.is_file()
                 && restore_slot(client, base_url, slot_id, &shared.filename()).await
             {
@@ -369,7 +486,6 @@ impl SlotRouter {
                     .fetch_add(1, Ordering::Relaxed);
                 return guard;
             }
-            // First agent to see this prefix: prefill exact shared prefix once & save to disk.
             if warm_and_save_prefix(client, base_url, slot_id, shared).await {
                 self.mark_prefix(slot_id, &shared.key);
                 self.telemetry
@@ -386,58 +502,103 @@ impl SlotRouter {
     }
 
     fn mark_prefix(&self, slot_id: usize, key: &str) {
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = slots.get_mut(slot_id) {
             s.prefix_key = Some(key.to_string());
         }
     }
 
-    async fn acquire_slot(&self, plan: &PrefixPlan) -> (usize, MatchKind) {
+    fn try_claim_idle_slot(
+        slots: &mut [SlotEntry],
+        plan: &PrefixPlan,
+        pfx_key: Option<&str>,
+    ) -> Option<(usize, MatchKind)> {
+        // 1. Exact idle session hit (zero cache thrash across interleaved turns)
+        if let Some((i, s)) = slots
+            .iter_mut()
+            .enumerate()
+            .find(|(_, s)| !s.busy && s.session_key == Some(plan.session_key))
+        {
+            s.busy = true;
+            return Some((i, MatchKind::SessionHit));
+        }
+        // 2. Idle slot already holding the exact shared prefix (avoid even disk restore)
+        if let Some(pk) = pfx_key {
+            if let Some((i, s)) = slots.iter_mut().enumerate().find(|(_, s)| {
+                !s.busy && s.prefix_key.as_deref() == Some(pk) && s.session_key.is_none()
+            }) {
+                s.busy = true;
+                s.session_key = Some(plan.session_key);
+                return Some((i, MatchKind::PrefixHit));
+            }
+        }
+        // 3. Empty idle slot first, else least-recently-used idle slot
+        let pick = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.busy)
+            .min_by_key(|(_, s)| (s.session_key.is_some(), s.last_used));
+        if let Some((i, _)) = pick {
+            let s = &mut slots[i];
+            s.busy = true;
+            let kind = if pfx_key.is_some() && s.prefix_key.as_deref() == pfx_key {
+                MatchKind::PrefixHit
+            } else {
+                s.prefix_key = None;
+                MatchKind::Cold
+            };
+            s.session_key = Some(plan.session_key);
+            return Some((i, kind));
+        }
+        None
+    }
+
+    async fn acquire_slot(&self, plan: &PrefixPlan, client_id: &str) -> (usize, MatchKind) {
         let pfx_key = plan.shared.as_ref().map(|s| s.key.as_str());
+        let mut cleanup = WaiterCleanup {
+            router: self,
+            waiter_id: None,
+        };
+        let mut my_notify: Option<Arc<Notify>> = None;
+
         loop {
-            let notified = self.notify.notified();
             {
-                let mut slots = self.slots.lock().unwrap();
-                // 1. Exact idle session hit (zero cache thrash across interleaved turns)
-                if let Some((i, s)) = slots
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(_, s)| !s.busy && s.session_key == Some(plan.session_key))
-                {
-                    s.busy = true;
-                    return (i, MatchKind::SessionHit);
-                }
-                // 2. Idle slot already holding the exact shared prefix (avoid even disk restore)
-                if let Some(pk) = pfx_key {
-                    if let Some((i, s)) = slots.iter_mut().enumerate().find(|(_, s)| {
-                        !s.busy && s.prefix_key.as_deref() == Some(pk) && s.session_key.is_none()
-                    }) {
-                        s.busy = true;
-                        s.session_key = Some(plan.session_key);
-                        return (i, MatchKind::PrefixHit);
+                let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+                let mut fair = self.fair.lock().unwrap_or_else(|e| e.into_inner());
+                let my_granted = cleanup
+                    .waiter_id
+                    .is_some_and(|wid| fair.waiters.iter().any(|w| w.id == wid && w.granted));
+                let may_claim = my_granted
+                    || (fair.waiters.is_empty() && !fair.has_other_granted(cleanup.waiter_id));
+                if may_claim {
+                    if let Some((i, kind)) = Self::try_claim_idle_slot(&mut slots, plan, pfx_key) {
+                        if let Some(wid) = cleanup.waiter_id.take() {
+                            if let Some(pos) = fair.waiters.iter().position(|w| w.id == wid) {
+                                fair.waiters.remove(pos);
+                            }
+                        }
+                        fair.inc_active(client_id);
+                        return (i, kind);
                     }
                 }
-                // 3. Empty idle slot first, else least-recently-used idle slot
-                let pick = slots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| !s.busy)
-                    .min_by_key(|(_, s)| (s.session_key.is_some(), s.last_used));
-                if let Some((i, _)) = pick {
-                    let s = &mut slots[i];
-                    s.busy = true;
-                    let kind = if pfx_key.is_some() && s.prefix_key.as_deref() == pfx_key {
-                        MatchKind::PrefixHit
-                    } else {
-                        s.prefix_key = None;
-                        MatchKind::Cold
-                    };
-                    s.session_key = Some(plan.session_key);
-                    return (i, kind);
+                if cleanup.waiter_id.is_none() {
+                    fair.next_id = fair.next_id.wrapping_add(1).max(1);
+                    let wid = fair.next_id;
+                    let n = Arc::new(Notify::new());
+                    fair.waiters.push_back(FairWaiter {
+                        id: wid,
+                        client_id: client_id.to_string(),
+                        session_key: plan.session_key,
+                        notify: n.clone(),
+                        granted: false,
+                    });
+                    cleanup.waiter_id = Some(wid);
+                    my_notify = Some(n);
                 }
             }
-            // All slots busy: wait briefly for a slot to finish.
-            let _ = tokio::time::timeout(Duration::from_millis(200), notified).await;
+            if let Some(ref n) = my_notify {
+                let _ = tokio::time::timeout(Duration::from_millis(200), n.notified()).await;
+            }
         }
     }
 }
@@ -1065,5 +1226,74 @@ mod tests {
         assert!(!m1.join("pfx_old.bin").exists());
         assert!(m2.join("pfx_mid.bin").exists());
         assert!(m1.join("pfx_new.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn per_client_fairness_prevents_burst_starvation() {
+        let router = SlotRouter::new(2, None);
+        let client = reqwest::Client::new();
+        let make_plan = |k: u64| PrefixPlan {
+            session_key: k,
+            shared: None,
+        };
+
+        // Client A fills BOTH available slots.
+        let g_a1 = router
+            .prepare_for_client(
+                &client,
+                "http://127.0.0.1:1",
+                &make_plan(1),
+                Some("client-a"),
+            )
+            .await;
+        let g_a2 = router
+            .prepare_for_client(
+                &client,
+                "http://127.0.0.1:1",
+                &make_plan(2),
+                Some("client-a"),
+            )
+            .await;
+
+        let order = Arc::new(StdMutex::new(Vec::<&'static str>::new()));
+
+        // Client A queues a 3rd request first (burst)...
+        let r1 = router.clone();
+        let c1 = client.clone();
+        let o1 = order.clone();
+        let t_a = tokio::spawn(async move {
+            let _g = r1
+                .prepare_for_client(&c1, "http://127.0.0.1:1", &make_plan(3), Some("client-a"))
+                .await;
+            o1.lock().unwrap().push("client-a");
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // ...then Client B (0 active slots) arrives after Client A's queued burst!
+        let r2 = router.clone();
+        let c2 = client.clone();
+        let o2 = order.clone();
+        let t_b = tokio::spawn(async move {
+            let _g = r2
+                .prepare_for_client(&c2, "http://127.0.0.1:1", &make_plan(4), Some("client-b"))
+                .await;
+            o2.lock().unwrap().push("client-b");
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(router.queued_waiters(), 2);
+
+        // Release one slot: Client B MUST win the freed slot ahead of Client A's queued 3rd request!
+        drop(g_a1);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(g_a2);
+
+        t_a.await.unwrap();
+        t_b.await.unwrap();
+        let seq = order.lock().unwrap().clone();
+        assert_eq!(
+            seq,
+            vec!["client-b", "client-a"],
+            "fair scheduler must serve starved client-b before client-a's burst"
+        );
     }
 }

@@ -78,18 +78,58 @@ async function saveDefaultModel(modelName, preloadDefault = true) {
 }
 
 let _chatSyncTimer = null;
-function saveChats() {
+function saveChats(changedChat = null) {
   const sliced = chats.slice(0, 60);
+  const target = changedChat || chats.find(x => x.id === activeChatId) || null;
   localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(sliced));
-  // Debounced background sync to ~/.config/kiln/chats.json so chats persist across browsers/restarts
+  // Debounced per-chat optimistic-concurrency sync (`PUT /kiln/chats/{id}`) so two open tabs
+  // never overwrite each other's messages!
   clearTimeout(_chatSyncTimer);
-  _chatSyncTimer = setTimeout(() => {
-    fetch(originUrl + '/kiln/chats', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chats: sliced }),
-    }).catch(() => {});
-  }, 600);
+  _chatSyncTimer = setTimeout(async () => {
+    if (target && target.id) {
+      const expected = typeof target.updated_at === 'number' ? target.updated_at : undefined;
+      try {
+        const r = await fetch(originUrl + '/kiln/chats/' + encodeURIComponent(target.id), {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chat: target, expected_updated_at: expected }),
+        });
+        if (r.status === 409) {
+          const conflict = await r.json().catch(() => null);
+          if (conflict?.server_chat) {
+            const idx = chats.findIndex(c => c.id === target.id);
+            if (idx >= 0) {
+              // Keep whichever copy has more messages, updating timestamp so user sees latest state.
+              const sMsgs = conflict.server_chat.messages || [];
+              const lMsgs = chats[idx].messages || [];
+              if (sMsgs.length >= lMsgs.length) {
+                chats[idx] = conflict.server_chat;
+                localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats.slice(0, 60)));
+                if (typeof renderChatList === 'function') renderChatList();
+                if (typeof renderMessages === 'function') renderMessages();
+              } else {
+                chats[idx].updated_at = conflict.server_updated_at || Date.now();
+              }
+            }
+          }
+          return;
+        }
+        if (r.ok) {
+          const saved = await r.json().catch(() => null);
+          if (saved?.updated_at) {
+            target.updated_at = saved.updated_at;
+            localStorage.setItem('kiln_studio_chats_v2', JSON.stringify(chats.slice(0, 60)));
+          }
+        }
+      } catch {}
+    } else {
+      fetch(originUrl + '/kiln/chats', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chats: sliced }),
+      }).catch(() => {});
+    }
+  }, 500);
 }
 async function syncChatsFromServer() {
   try {

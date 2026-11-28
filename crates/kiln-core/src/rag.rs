@@ -1,10 +1,12 @@
-//! Local Knowledge Base & BM25 Retrieval-Augmented Generation (RAG) engine (`~/.config/kiln/kb/`).
+//! Local Knowledge Base & Hybrid BM25 + Vector Retrieval-Augmented Generation (RAG) engine (`~/.config/kiln/kb/`).
 //!
-//! Zero external database or embedding model required:
-//! - Stores named Knowledge Collections as atomic JSON files under `~/.config/kiln/kb/<id>.json`.
+//! Zero external database required:
+//! - Stores named Knowledge Collections as atomic JSON files under `~/.config/kiln/kb/<id>.json`,
+//!   with optional per-chunk dense embedding vectors stored right alongside the text chunks.
 //! - Chunks markdown, code, text, JSON, CSV, and web pages with heading/paragraph awareness and overlap.
-//! - Ranks chunks with BM25F (term frequency saturation + document length normalization + filename/title boost)
-//!   in sub-millisecond time so Chat, Custom Gems, and MCP clients can ground answers in local docs.
+//! - Ranks chunks with **Hybrid Search** blending BM25F (lexical + title boost) and Cosine Similarity
+//!   (local embeddings via Kiln's own `/v1/embeddings` / `/api/embed` backend) using Reciprocal Rank Fusion (RRF),
+//!   falling back cleanly to pure BM25F when no local embedding model is installed.
 
 use crate::agents::slugify;
 use anyhow::{anyhow, Context, Result};
@@ -17,12 +19,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DEFAULT_CHUNK_CHARS: usize = 900;
 const DEFAULT_OVERLAP_CHARS: usize = 120;
 const MAX_DOC_BYTES: usize = 4 << 20; // 4 MiB per document
+const MIN_VECTOR_COSINE: f64 = 0.22;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KbChunk {
     pub index: usize,
     pub text: String,
     pub char_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -44,6 +49,8 @@ pub struct KbCollection {
     pub description: String,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
     #[serde(default)]
     pub docs: Vec<KbDocument>,
 }
@@ -55,6 +62,9 @@ pub struct KbSummary {
     pub description: String,
     pub doc_count: usize,
     pub chunk_count: usize,
+    pub vector_chunks: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
     pub total_bytes: usize,
     pub updated_at: u64,
 }
@@ -68,17 +78,27 @@ pub struct KbHit {
     pub source: String,
     pub chunk_index: usize,
     pub score: f64,
+    #[serde(default)]
+    pub match_mode: String,
     pub text: String,
 }
 
 impl KbCollection {
     pub fn summary(&self) -> KbSummary {
+        let vector_chunks = self
+            .docs
+            .iter()
+            .flat_map(|d| d.chunks.iter())
+            .filter(|c| c.embedding.as_ref().is_some_and(|v| !v.is_empty()))
+            .count();
         KbSummary {
             id: self.id.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
             doc_count: self.docs.len(),
             chunk_count: self.docs.iter().map(|d| d.chunks.len()).sum(),
+            vector_chunks,
+            embedding_model: self.embedding_model.clone(),
             total_bytes: self.docs.iter().map(|d| d.bytes).sum(),
             updated_at: self.updated_at,
         }
@@ -89,6 +109,29 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Cosine similarity between two dense embedding vectors (returns 0.0 on mismatch or zero norm).
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    let mut na = 0.0_f64;
+    let mut nb = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = x as f64;
+        let yf = y as f64;
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom <= 1e-12 {
+        0.0
+    } else {
+        (dot / denom).clamp(-1.0, 1.0)
+    }
 }
 
 /// Persistent thread-safe Knowledge Base store backed by `~/.config/kiln/kb/*.json`.
@@ -139,14 +182,44 @@ impl KbStore {
     }
 
     pub fn list(&self) -> Vec<KbSummary> {
-        let guard = self.collections.read().unwrap();
+        let guard = self.collections.read().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<KbSummary> = guard.values().map(KbCollection::summary).collect();
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.name.cmp(&b.name)));
         out
     }
 
     pub fn get(&self, id: &str) -> Option<KbCollection> {
-        self.collections.read().unwrap().get(id).cloned()
+        self.collections
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    /// Return the embedding model name recorded on any of the selected collections (if chunks are vectorized).
+    pub fn embedding_model_for(&self, collection_ids: &[String]) -> Option<String> {
+        let guard = self.collections.read().unwrap_or_else(|e| e.into_inner());
+        let iter: Vec<&KbCollection> = if collection_ids.is_empty() {
+            guard.values().collect()
+        } else {
+            collection_ids
+                .iter()
+                .filter_map(|id| guard.get(id))
+                .collect()
+        };
+        for col in iter {
+            let has_vecs = col
+                .docs
+                .iter()
+                .flat_map(|d| d.chunks.iter())
+                .any(|c| c.embedding.as_ref().is_some_and(|v| !v.is_empty()));
+            if has_vecs {
+                if let Some(ref m) = col.embedding_model {
+                    return Some(m.clone());
+                }
+            }
+        }
+        None
     }
 
     pub fn create(&self, name: &str, description: &str) -> Result<KbCollection> {
@@ -154,7 +227,7 @@ impl KbStore {
         if name.is_empty() {
             return Err(anyhow!("collection name cannot be empty"));
         }
-        let mut guard = self.collections.write().unwrap();
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let base_id = slugify(name);
         let mut id = base_id.clone();
         let mut n = 2usize;
@@ -169,6 +242,7 @@ impl KbStore {
             description: description.trim().to_string(),
             created_at: now,
             updated_at: now,
+            embedding_model: None,
             docs: vec![],
         };
         self.persist(&col)?;
@@ -177,7 +251,7 @@ impl KbStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let mut guard = self.collections.write().unwrap();
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let existed = guard.remove(id).is_some();
         let path = self.dir.join(format!("{id}.json"));
         if path.exists() {
@@ -192,6 +266,17 @@ impl KbStore {
         name: &str,
         source: &str,
         content: &str,
+    ) -> Result<KbDocument> {
+        self.add_document_with_embeddings(collection_id, name, source, content, None)
+    }
+
+    pub fn add_document_with_embeddings(
+        &self,
+        collection_id: &str,
+        name: &str,
+        source: &str,
+        content: &str,
+        embeddings: Option<(String, Vec<Vec<f32>>)>,
     ) -> Result<KbDocument> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
@@ -208,7 +293,21 @@ impl KbStore {
         } else {
             name.trim().to_string()
         };
-        let chunks = chunk_text(trimmed, DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS);
+        let mut chunks = chunk_text(trimmed, DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS);
+        let embed_model = if let Some((model_name, vecs)) = embeddings {
+            if vecs.len() == chunks.len() {
+                for (ch, v) in chunks.iter_mut().zip(vecs) {
+                    if !v.is_empty() {
+                        ch.embedding = Some(v);
+                    }
+                }
+                Some(model_name)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let now = now_secs();
         let doc = KbDocument {
             id: format!("doc_{}_{}", now, slugify(&doc_name)),
@@ -218,21 +317,55 @@ impl KbStore {
             added_at: now,
             chunks,
         };
-        let mut guard = self.collections.write().unwrap();
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let col = guard
             .get_mut(collection_id)
             .ok_or_else(|| anyhow!("collection '{collection_id}' not found"))?;
-        // Replace existing doc with the same name & source so re-ingesting updates cleanly.
         col.docs
             .retain(|d| !(d.name == doc.name && d.source == doc.source));
         col.docs.push(doc.clone());
+        if let Some(m) = embed_model {
+            col.embedding_model = Some(m);
+        }
         col.updated_at = now;
         self.persist(col)?;
         Ok(doc)
     }
 
+    /// Attach or refresh dense embedding vectors on an existing document's chunks.
+    pub fn set_doc_embeddings(
+        &self,
+        collection_id: &str,
+        doc_id: &str,
+        embedding_model: &str,
+        vectors: Vec<Vec<f32>>,
+    ) -> Result<usize> {
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
+        let col = guard
+            .get_mut(collection_id)
+            .ok_or_else(|| anyhow!("collection '{collection_id}' not found"))?;
+        let doc = col
+            .docs
+            .iter_mut()
+            .find(|d| d.id == doc_id)
+            .ok_or_else(|| anyhow!("document '{doc_id}' not found"))?;
+        let mut updated = 0usize;
+        for (ch, v) in doc.chunks.iter_mut().zip(vectors) {
+            if !v.is_empty() {
+                ch.embedding = Some(v);
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            col.embedding_model = Some(embedding_model.to_string());
+            col.updated_at = now_secs();
+            self.persist(col)?;
+        }
+        Ok(updated)
+    }
+
     pub fn delete_document(&self, collection_id: &str, doc_id: &str) -> Result<bool> {
-        let mut guard = self.collections.write().unwrap();
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let col = guard
             .get_mut(collection_id)
             .ok_or_else(|| anyhow!("collection '{collection_id}' not found"))?;
@@ -246,14 +379,28 @@ impl KbStore {
         Ok(removed)
     }
 
-    /// Search one or more collections (or all collections if `collection_ids` is empty) using BM25F.
+    /// Lexical BM25F search across one or more collections (empty `collection_ids` searches all).
     pub fn search(&self, collection_ids: &[String], query: &str, top_k: usize) -> Vec<KbHit> {
+        self.search_hybrid(collection_ids, query, None, top_k)
+    }
+
+    /// Hybrid search blending BM25F lexical ranking and dense cosine-similarity vector ranking
+    /// via Reciprocal Rank Fusion (RRF, `k = 60`). When `query_embedding` is `None` or no chunks
+    /// carry vectors, transparently falls back to BM25F.
+    pub fn search_hybrid(
+        &self,
+        collection_ids: &[String],
+        query: &str,
+        query_embedding: Option<&[f32]>,
+        top_k: usize,
+    ) -> Vec<KbHit> {
         let q_terms = tokenize(query);
-        if q_terms.is_empty() {
+        let q_vec = query_embedding.filter(|v| !v.is_empty());
+        if q_terms.is_empty() && q_vec.is_none() {
             return vec![];
         }
         let top_k = top_k.clamp(1, 20);
-        let guard = self.collections.read().unwrap();
+        let guard = self.collections.read().unwrap_or_else(|e| e.into_inner());
         let selected: Vec<&KbCollection> = if collection_ids.is_empty() {
             guard.values().collect()
         } else {
@@ -266,7 +413,6 @@ impl KbStore {
             return vec![];
         }
 
-        // Flatten all chunks with tokenized terms for exact corpus IDF & average length.
         struct IndexedChunk<'a> {
             col: &'a KbCollection,
             doc: &'a KbDocument,
@@ -320,35 +466,105 @@ impl KbStore {
                 .collect()
         };
 
-        let mut hits: Vec<KbHit> = indexed
+        // 1. Score every chunk with BM25F and (when available) dense cosine similarity.
+        let mut bm25_scored: Vec<(usize, f64)> = Vec::new();
+        let mut vec_scored: Vec<(usize, f64)> = Vec::new();
+        for (idx, item) in indexed.iter().enumerate() {
+            let mut bm25 = 0.0_f64;
+            let dl = item.len as f64;
+            for term in &unique_q {
+                let doc_freq = *df.get(term).unwrap_or(&0) as f64;
+                let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
+                if let Some(&freq) = item.tf.get(term) {
+                    let f = freq as f64;
+                    bm25 += idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / avg_len));
+                }
+                if item.title_terms.contains(term) {
+                    bm25 += idf * 0.85;
+                }
+            }
+            if bm25 > 0.0 {
+                bm25_scored.push((idx, bm25));
+            }
+            if let (Some(qv), Some(cv)) = (q_vec, item.chunk.embedding.as_deref()) {
+                let cos = cosine_similarity(qv, cv);
+                if cos >= MIN_VECTOR_COSINE {
+                    vec_scored.push((idx, cos));
+                }
+            }
+        }
+
+        // Pure BM25 path when no vector matches exist
+        if vec_scored.is_empty() {
+            let mut hits: Vec<KbHit> = bm25_scored
+                .into_iter()
+                .map(|(idx, score)| {
+                    let item = &indexed[idx];
+                    KbHit {
+                        collection_id: item.col.id.clone(),
+                        collection_name: item.col.name.clone(),
+                        doc_id: item.doc.id.clone(),
+                        doc_name: item.doc.name.clone(),
+                        source: item.doc.source.clone(),
+                        chunk_index: item.chunk.index,
+                        score: (score * 1000.0).round() / 1000.0,
+                        match_mode: "bm25".into(),
+                        text: item.chunk.text.clone(),
+                    }
+                })
+                .collect();
+            hits.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.doc_name.cmp(&b.doc_name))
+                    .then_with(|| a.chunk_index.cmp(&b.chunk_index))
+            });
+            hits.truncate(top_k);
+            return hits;
+        }
+
+        // 2. Hybrid Reciprocal Rank Fusion (RRF, k = 60) + cosine tiebreak boost.
+        bm25_scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        vec_scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let rrf_k = 60.0_f64;
+        let mut combined: HashMap<usize, (f64, bool, bool)> = HashMap::new();
+        for (rank, &(idx, _)) in bm25_scored.iter().enumerate() {
+            let entry = combined.entry(idx).or_insert((0.0, false, false));
+            entry.0 += 1.0 / (rrf_k + (rank + 1) as f64);
+            entry.1 = true;
+        }
+        for (rank, &(idx, cos)) in vec_scored.iter().enumerate() {
+            let entry = combined.entry(idx).or_insert((0.0, false, false));
+            // Give semantic similarity equal RRF weight + small cosine tie-breaker so stronger
+            // semantic matches win cleanly when lexical terms don't overlap (e.g. "car" -> "vehicle").
+            entry.0 += (1.0 / (rrf_k + (rank + 1) as f64)) + cos * 0.004;
+            entry.2 = true;
+        }
+
+        let mut hits: Vec<KbHit> = combined
             .into_iter()
-            .filter_map(|item| {
-                let mut score = 0.0_f64;
-                let dl = item.len as f64;
-                for term in &unique_q {
-                    let doc_freq = *df.get(term).unwrap_or(&0) as f64;
-                    let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
-                    if let Some(&freq) = item.tf.get(term) {
-                        let f = freq as f64;
-                        score += idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / avg_len));
-                    }
-                    if item.title_terms.contains(term) {
-                        score += idf * 0.85;
-                    }
-                }
-                if score <= 0.0 {
-                    return None;
-                }
-                Some(KbHit {
+            .map(|(idx, (rrf, has_bm25, has_vec))| {
+                let item = &indexed[idx];
+                let mode = match (has_bm25, has_vec) {
+                    (true, true) => "hybrid",
+                    (false, true) => "vector",
+                    _ => "bm25",
+                };
+                // Scale RRF into a human-readable 0..10 score range.
+                let display_score = (rrf * 100.0 * 1000.0).round() / 1000.0;
+                KbHit {
                     collection_id: item.col.id.clone(),
                     collection_name: item.col.name.clone(),
                     doc_id: item.doc.id.clone(),
                     doc_name: item.doc.name.clone(),
                     source: item.doc.source.clone(),
                     chunk_index: item.chunk.index,
-                    score: (score * 1000.0).round() / 1000.0,
+                    score: display_score,
+                    match_mode: mode.into(),
                     text: item.chunk.text.clone(),
-                })
+                }
             })
             .collect();
 
@@ -374,10 +590,15 @@ pub fn format_rag_context(hits: &[KbHit]) -> String {
     );
     for hit in hits {
         out.push_str(&format!(
-            "\n### [Source: {}#{}] (collection: {}, score: {:.2})\n{}\n",
+            "\n### [Source: {}#{}] (collection: {}, mode: {}, score: {:.2})\n{}\n",
             hit.doc_name,
             hit.chunk_index + 1,
             hit.collection_name,
+            if hit.match_mode.is_empty() {
+                "bm25"
+            } else {
+                &hit.match_mode
+            },
             hit.score,
             hit.text.trim()
         ));
@@ -402,7 +623,6 @@ pub fn chunk_text(input: &str, max_chars: usize, overlap: usize) -> Vec<KbChunk>
             if !buf.is_empty() {
                 raw_chunks.push(std::mem::take(&mut buf));
             }
-            // Split oversized block on line/word boundaries cleanly.
             let chars: Vec<char> = block.chars().collect();
             let step = max_chars.saturating_sub(overlap).max(100);
             let mut start = 0;
@@ -450,6 +670,7 @@ pub fn chunk_text(input: &str, max_chars: usize, overlap: usize) -> Vec<KbChunk>
                 index,
                 text,
                 char_count,
+                embedding: None,
             }
         })
         .collect()
@@ -464,7 +685,6 @@ fn tail_chars(s: &str, count: usize) -> String {
         return s.trim().to_string();
     }
     let start = chars.len() - count;
-    // Snap forward to next whitespace to avoid cutting a word in half.
     let mut adj = start;
     while adj < chars.len() && !chars[adj].is_whitespace() {
         adj += 1;
@@ -553,14 +773,68 @@ mod tests {
         );
         assert!(!hits.is_empty());
         assert_eq!(hits[0].doc_name, "kv_cache.md");
+        assert_eq!(hits[0].match_mode, "bm25");
         assert!(hits[0].score > 0.0);
 
-        // Verify persistence across reload.
         let reloaded = KbStore::new(dir.path().to_path_buf());
         let list = reloaded.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].doc_count, 2);
         assert!(reloaded.delete(&col.id).unwrap());
         assert!(reloaded.list().is_empty());
+    }
+
+    #[test]
+    fn hybrid_search_finds_semantic_match_without_keyword_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KbStore::new(dir.path().to_path_buf());
+        let col = store.create("Fleet", "Vehicles & baking").unwrap();
+
+        // Doc 1 talks about "electric vehicle" (no word "car"!) with vector [0.95, 0.05, 0.0]
+        store
+            .add_document_with_embeddings(
+                &col.id,
+                "ev.md",
+                "upload",
+                "An electric vehicle uses lithium batteries and regenerative braking.",
+                Some(("nomic-embed-text".into(), vec![vec![0.95, 0.05, 0.0]])),
+            )
+            .unwrap();
+        // Doc 2 talks about baking with orthogonal vector [0.0, 0.0, 1.0]
+        store
+            .add_document_with_embeddings(
+                &col.id,
+                "bread.md",
+                "upload",
+                "Artisan sourdough fermentation takes 18 hours.",
+                Some(("nomic-embed-text".into(), vec![vec![0.0, 0.0, 1.0]])),
+            )
+            .unwrap();
+
+        // Pure BM25 query for "car" misses "electric vehicle"
+        assert!(store
+            .search(std::slice::from_ref(&col.id), "car", 3)
+            .is_empty());
+
+        // Hybrid query for "car" with embedding close to "vehicle" [0.98, 0.02, 0.0] FINDS ev.md!
+        let hits = store.search_hybrid(
+            std::slice::from_ref(&col.id),
+            "car",
+            Some(&[0.98, 0.02, 0.0]),
+            3,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_name, "ev.md");
+        assert_eq!(hits[0].match_mode, "vector");
+
+        // When both keyword AND vector match ("electric vehicle"), mode is "hybrid"
+        let both = store.search_hybrid(
+            std::slice::from_ref(&col.id),
+            "electric vehicle",
+            Some(&[0.98, 0.02, 0.0]),
+            3,
+        );
+        assert_eq!(both[0].doc_name, "ev.md");
+        assert_eq!(both[0].match_mode, "hybrid");
     }
 }

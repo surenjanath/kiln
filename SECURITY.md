@@ -22,7 +22,8 @@ Kiln is a local-first model server and agent studio designed to run on loopback 
      - Starts from **`(deny default)`** — blocks reading `$HOME`, browser cookies, dotfiles, Keychains, LaunchServices/AppleEvents (`mach-lookup`), and all network access (`(deny network*)`).
      - Allows reads only of system paths, detected dev toolchains (`node`/`python3`/`cargo`), and the sandbox directory; allows writes exclusively inside the sandbox directory, `/dev/null`, and `/dev/tty`.
      - Explicitly denies executing `/usr/bin/open`, `/usr/bin/osascript`, `/bin/launchctl`, and `/usr/sbin/diskutil`.
-   - On **Windows and Linux**, OS-level sandboxing is not yet implemented — opted-in commands execute unsandboxed as your user. Keep `allow_shell_exec = false` unless you trust the prompts and models running on your machine.
+   - On **Linux**, opted-in commands and test runners execute inside **Bubblewrap (`bwrap`)** with `--unshare-net`, `--unshare-pid`, `--die-with-parent`, read-only `/usr` & library binds, an isolated `/tmp`, NO host `$HOME` mount, and write access exclusively to the sandbox directory. If `bwrap` is not installed, Kiln refuses to enable or run shell execution.
+   - On **Windows**, sandbox shell execution is refused cleanly until an OS-level process jail is implemented.
 
 4. **Sandboxed Preview Iframes & Top-Level CSP Sandbox**
    - Model-generated previews inside Swarm Studio (`#sb-preview-iframe`) and Chat Canvas (`#art-iframe`) render with `sandbox="allow-scripts"`.

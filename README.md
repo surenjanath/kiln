@@ -12,17 +12,23 @@ A single Rust binary that serves your existing Ollama & Hugging Face GGUF models
    - Hybrid SSM/DeltaNet-aware KV estimation (`full_attention_interval`) + architecture-aware `f16`/`q8_0`/`q4_0` KV selection.
 5. **Agent-first thinking control**: Defaults to `--reasoning off` so thinking models emit direct tool calls without exhausting `max_tokens` in `<think>` blocks, while supporting per-request opt-in via `think: true` or `reasoning_effort`.
 
-## Benchmarks & Reproducibility
+## Benchmarks (Apples-to-Apples vs Matched Ollama)
 
-See [bench/RESULTS.md](bench/RESULTS.md) for full methodology, disclosures (stock Ollama vs matched `OLLAMA_NUM_PARALLEL=4 OLLAMA_KV_CACHE_TYPE=q8_0`), and raw measurements on Apple M1 Max (64 GB).
+Measured on Apple M1 Max (64 GB, AC power) across **3 runs (median / p90)** on `ornith:35b` (21.2 GB, 100% GPU), with Ollama explicitly matched to Kiln's parallelism, KV quantization, context length, and flash attention (`OLLAMA_NUM_PARALLEL=4 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1`):
 
-Run a fair, multi-run **median & p90** comparison on your own machine with one command:
+| Workload (`ornith:35b`, 3 runs) | Matched Ollama 0.40.18 (median / p90) | Kiln (median / p90) | Speedup |
+|---|---:|---:|---:|
+| Single stream (300 tok) | 42.1 / 51.7 tok/s | **52.1 / 58.9 tok/s** | **1.24×** |
+| 4 parallel agents (1 turn, 1,200 tok) | 72.0 / 72.4 tok/s | **85.0 / 87.9 tok/s** | **1.18×** |
+| 2 agents × 6 turns (~8k shared, cold) | 56.07s / 62.99s | **23.54s / 23.74s** | **2.38× faster** |
+| 2 agents × 6 turns (~8k shared, warm) | 23.32s / 23.77s | **6.31s / 6.59s** | **3.70× faster** |
+| **4 agents × 6 turns (24 turns, cold)** | **110.63s / 115.26s** | **29.06s / 34.46s** | **3.81× faster** |
+| **4 agents × 6 turns (24 turns, warm)** | **38.29s / 39.06s** | **11.13s / 11.24s** | **3.44× faster** |
+
+Single-turn parallel throughput is close once Ollama is tuned (`1.18×`). The **3.4×–3.8×** speedup on multi-agent swarms comes directly from Kiln's per-conversation `id_slot` pinning, single-flight shared-prefix prefill, and persistent NVMe KV cache. See [bench/RESULTS.md](bench/RESULTS.md) for raw per-run data and reproduce with one command:
 
 ```bash
-# Start Ollama with matched parallelism & KV quantization for an apples-to-apples test:
-OLLAMA_NUM_PARALLEL=4 OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve
-
-# Run 3 iterations of single-stream, 4-parallel, 2x6 & 4x6 cold/warm swarms on both engines:
+OLLAMA_NUM_PARALLEL=4 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1 ollama serve
 python3 bench/bench.py --model ornith:35b --runs 3 \
   --kiln http://127.0.0.1:11435 --ollama http://127.0.0.1:11434
 ```

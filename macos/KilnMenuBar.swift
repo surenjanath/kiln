@@ -23,9 +23,12 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
     private var updateVersion: String? = nil
     private var updateURL: String = "https://github.com/surenjanath/kiln/releases"
     private var lastUpdateCheck: Date = .distantPast
-    private var currentVersion: String = "0.2.0"
+    private var currentVersion: String = "0.14.0"
     private var currentCommit: String = ""
     private var llamaVersion: String = ""
+    private var recoveryAlerts: [String] = []
+    private var modelsTotalCount: Int = 0
+    private var modelsServableCount: Int = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -281,6 +284,24 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
             self.currentVersion = ver
             self.currentCommit = commit ?? ""
             self.llamaVersion = llamaObj?["version"] as? String ?? ""
+            self.modelsTotalCount = obj["models_total"] as? Int ?? 0
+            self.modelsServableCount = obj["models_servable"] as? Int ?? 0
+            let recovery = obj["recovery"] as? [[String: Any]] ?? []
+            var alerts: [String] = []
+            for r in recovery {
+                let st = r["state"] as? String ?? "healthy"
+                let m = r["model"] as? String ?? "?"
+                let restarts = r["total_restarts"] as? Int ?? 0
+                let retryIn = r["retry_in_secs"] as? Int ?? 0
+                if st == "circuit_open" {
+                    alerts.append("⚠ \(m): crash circuit open (retry in \(retryIn)s)")
+                } else if st == "recovering" {
+                    alerts.append("↻ \(m): recovering (attempt #\(restarts), backoff \(retryIn)s)")
+                } else if st == "degraded" && restarts > 0 {
+                    alerts.append("⚡ \(m): recovered (\(restarts) restart\(restarts == 1 ? "" : "s"))")
+                }
+            }
+            self.recoveryAlerts = alerts
             let loaded = obj["loaded"] as? [[String: Any]] ?? []
             var busy = false
             var names = Set<String>()
@@ -341,6 +362,44 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
         let sub = NSMenuItem(title: loadedSummary, action: nil, keyEquivalent: "")
         sub.isEnabled = false
         menu.addItem(sub)
+
+        for alertText in recoveryAlerts {
+            let ri = NSMenuItem(title: alertText, action: #selector(openLogsFolder), keyEquivalent: "")
+            ri.target = self
+            menu.addItem(ri)
+        }
+
+        // First-Run Setup Checklist (mirrors `kiln doctor`)
+        let tokenExists = kilnAuthToken() != nil
+        let llamaOK = !llamaVersion.isEmpty
+        let modelsOK = modelsServableCount > 0
+        let allReady = tokenExists && llamaOK && modelsOK
+        let checkMenu = NSMenu()
+        let cLlama = NSMenuItem(
+            title: llamaOK ? "✓ llama.cpp found (\(llamaVersion))" : "✗ llama.cpp missing (brew install llama.cpp)",
+            action: nil, keyEquivalent: ""
+        )
+        cLlama.isEnabled = false
+        checkMenu.addItem(cLlama)
+        let cModels = NSMenuItem(
+            title: modelsOK ? "✓ Models found (\(modelsServableCount) servable / \(modelsTotalCount) total)" : "✗ No servable GGUF models yet (open Studio → Dashboard)",
+            action: modelsOK ? nil : #selector(openWebUI), keyEquivalent: ""
+        )
+        cModels.target = self
+        cModels.isEnabled = !modelsOK
+        checkMenu.addItem(cModels)
+        let cToken = NSMenuItem(
+            title: tokenExists ? "✓ Auth token created (~/.config/kiln/token)" : "✗ Auth token pending (starts with server)",
+            action: nil, keyEquivalent: ""
+        )
+        cToken.isEnabled = false
+        checkMenu.addItem(cToken)
+        let checkRoot = NSMenuItem(
+            title: allReady ? "Setup Checklist ✓ Ready" : "Setup Checklist (Action Needed)",
+            action: nil, keyEquivalent: ""
+        )
+        checkRoot.submenu = checkMenu
+        menu.addItem(checkRoot)
 
         if let upVer = updateVersion {
             let upItem = NSMenuItem(title: "⬆ Update Available: v\(upVer) — Open Release", action: #selector(openReleasePage), keyEquivalent: "")

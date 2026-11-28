@@ -12,7 +12,13 @@ use tokio::net::TcpListener;
 /// Helper: locate a tiny GGUF on disk (<= 50 MB) for live end-to-end llama-server testing.
 fn find_tiny_gguf() -> Option<(Roots, String)> {
     let home = kiln_core::config::home_dir();
-    let roots = Roots::default_for_home(&home);
+    let mut roots = Roots::default_for_home(&home);
+    if let Ok(extra) = std::env::var("KILN_E2E_MODEL_DIR") {
+        let p = PathBuf::from(extra.trim());
+        if p.is_dir() {
+            roots.folders.push(p);
+        }
+    }
     let reg = Registry::scan(&roots);
     reg.models
         .values()
@@ -23,11 +29,21 @@ fn find_tiny_gguf() -> Option<(Roots, String)> {
 
 #[tokio::test]
 async fn end_to_end_openai_and_ollama_dialects_live() {
-    let Ok(llama) = LlamaServer::discover(None) else {
-        eprintln!("skipping live integration test: llama-server not installed");
-        return;
+    let require_e2e = std::env::var("KILN_REQUIRE_E2E").is_ok_and(|v| v == "1");
+    let llama = match LlamaServer::discover(None) {
+        Ok(l) => l,
+        Err(e) => {
+            if require_e2e {
+                panic!("KILN_REQUIRE_E2E=1 but llama-server not installed: {e}");
+            }
+            eprintln!("skipping live integration test: llama-server not installed");
+            return;
+        }
     };
     let Some((roots, model_name)) = find_tiny_gguf() else {
+        if require_e2e {
+            panic!("KILN_REQUIRE_E2E=1 but no tiny GGUF (<=50MB) found");
+        }
         eprintln!("skipping live integration test: no tiny GGUF (<=50MB) found");
         return;
     };
@@ -136,7 +152,7 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
         .unwrap();
     assert_eq!(show["details"]["format"], "gguf");
 
-    // 2. OpenAI /v1/chat/completions (non-streaming)
+    // 2. OpenAI /v1/chat/completions (2-turn pinned-slot follow-up to exercise SlotRouter hit!)
     let oai_resp: Value = client
         .post(format!("{base}/v1/chat/completions"))
         .json(&json!({
@@ -154,6 +170,30 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
         .await
         .unwrap();
     assert!(oai_resp["choices"][0]["message"]["content"]
+        .as_str()
+        .is_some());
+
+    let oai_turn2: Value = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({
+            "model": model_name,
+            "messages": [
+                {"role": "user", "content": "Once upon a time"},
+                {"role": "assistant", "content": "There was a little fox."},
+                {"role": "user", "content": "Continue the story."}
+            ],
+            "max_tokens": 12,
+            "temperature": 0
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(oai_turn2["choices"][0]["message"]["content"]
         .as_str()
         .is_some());
 
@@ -292,7 +332,15 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
         .await
         .unwrap();
     assert_eq!(st["loaded"].as_array().unwrap().len(), 1);
-    assert!(st["loaded"][0]["requests"].as_u64().unwrap() >= 4);
+    assert!(st["loaded"][0]["requests"].as_u64().unwrap() >= 5);
+    assert_eq!(st["loaded"][0]["health_state"], "healthy");
+    assert!(
+        st["loaded"][0]["telemetry"]["slot_session_hits"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "2-turn follow-up must record a pinned slot session hit: {st}"
+    );
 
     let metrics: Value = client
         .get(format!("{base}/kiln/metrics"))

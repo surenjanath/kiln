@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 //! kiln's HTTP layer:
 //! - Built-in Kiln Fire Web Chat Interface & Live Agent Dashboard (`/`, `/favicon.svg`)
 //! - OpenAI-compatible API (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`)
@@ -258,6 +259,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(agents_api::list_chats).put(agents_api::save_chats),
         )
         .route(
+            "/kiln/chats/{id}",
+            put(agents_api::upsert_chat).delete(agents_api::delete_chat),
+        )
+        .route(
             "/kiln/agents",
             get(agents_api::list_agents).post(agents_api::upsert_agent),
         )
@@ -328,6 +333,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             axum::routing::delete(rag_api::delete_doc),
         )
         .route("/kiln/kb/{id}/url", post(rag_api::ingest_url))
+        .route("/kiln/kb/{id}/embed", post(rag_api::embed_collection))
         .route("/kiln/web/search", post(rag_api::web_search_endpoint))
         .route("/kiln/news/search", post(rag_api::news_search_endpoint))
         .route("/kiln/research", post(research::run_deep_research));
@@ -483,9 +489,16 @@ async fn proxy(
         let caller_pinned = req.get("id_slot").is_some();
         if !caller_pinned {
             if let Some(plan) = slot_cache::plan_from_chat(&req) {
+                let client_id = headers
+                    .get("x-kiln-client")
+                    .or_else(|| headers.get("x-agent-id"))
+                    .or_else(|| headers.get("x-session-id"))
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from)
+                    .or_else(|| req.get("user").and_then(Value::as_str).map(String::from));
                 let g = lease
                     .router
-                    .prepare(&st.client, &lease.base_url(), &plan)
+                    .prepare_for_client(&st.client, &lease.base_url(), &plan, client_id.as_deref())
                     .await;
                 if let Some(obj) = req.as_object_mut() {
                     obj.insert("id_slot".into(), json!(g.id_slot));
@@ -696,6 +709,7 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
         "models_servable": servable,
         "models_total": reg.models.len(),
         "loaded": backends,
+        "recovery": st.sup.recovery_states(),
         "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
     }))
 }

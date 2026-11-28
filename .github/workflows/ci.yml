@@ -1,5 +1,5 @@
-# Runs formatting, clippy and the full test suite on every push and pull request,
-# across macOS, Linux and Windows.
+# Runs formatting, clippy, unit/integration tests across macOS, Linux and Windows,
+# plus a real end-to-end speed-path test against llama-server + a tiny real GGUF model.
 name: CI
 
 on:
@@ -38,5 +38,62 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Clippy (minimal server, --no-default-features)
+        run: cargo clippy --workspace --no-default-features --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Tests (--no-default-features)
+        run: cargo test --workspace --no-default-features --locked
+
+  e2e-real-gguf:
+    name: Real GGUF End-to-End (llama-server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup update stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: Linux-cargo-${{ hashFiles('Cargo.lock') }}
+      - uses: actions/cache@v4
+        with:
+          path: .e2e-cache
+          key: e2e-llama-stories15m-v1
+      - name: Fetch llama-server & tiny real GGUF (stories15M-q4_0.gguf, ~9 MB)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .e2e-cache/bin .e2e-cache/models
+          if [ ! -x .e2e-cache/bin/llama-server ]; then
+            ASSET_URL=$(gh api repos/ggml-org/llama.cpp/releases/latest \
+              --jq '.assets[] | select(.name | test("ubuntu-x64\\.tar\\.gz$|ubuntu-x64\\.zip$")) | .browser_download_url' | head -n 1)
+            echo "Downloading llama.cpp asset: $ASSET_URL"
+            curl -fL "$ASSET_URL" -o /tmp/llama-bin
+            mkdir -p /tmp/llama-extract
+            if echo "$ASSET_URL" | grep -q '\.zip$'; then
+              unzip -qo /tmp/llama-bin -d /tmp/llama-extract
+            else
+              tar -xzf /tmp/llama-bin -C /tmp/llama-extract
+            fi
+            FOUND=$(find /tmp/llama-extract -type f -name 'llama-server' | head -n 1)
+            cp -a "$(dirname "$FOUND")"/* .e2e-cache/bin/
+            chmod +x .e2e-cache/bin/llama-server
+          fi
+          if [ ! -f .e2e-cache/models/stories15M-q4_0.gguf ]; then
+            curl -fL "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf" \
+              -o .e2e-cache/models/stories15M-q4_0.gguf
+          fi
+          echo "$PWD/.e2e-cache/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$PWD/.e2e-cache/bin:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+      - name: Run live end-to-end speed-path test
+        env:
+          KILN_REQUIRE_E2E: "1"
+          KILN_E2E_MODEL_DIR: ${{ github.workspace }}/.e2e-cache/models
+        run: |
+          llama-server --version
+          cargo test -p kiln-api --test integration end_to_end_openai_and_ollama_dialects_live --locked -- --nocapture

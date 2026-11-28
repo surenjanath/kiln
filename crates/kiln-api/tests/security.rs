@@ -451,3 +451,100 @@ async fn non_loopback_bind_blocks_token_leak_and_enforces_api_auth() {
         assert!(html_lo.contains(&tok));
     }
 }
+
+#[cfg(feature = "studio")]
+#[tokio::test]
+async fn per_chat_occ_rejects_stale_tab_write() {
+    let (st, _dir) = test_state();
+    let tok = st.auth_token.clone();
+    let app = router(st);
+    let cid = format!("occ_test_{}", std::process::id());
+
+    // 1. Tab A creates chat -> 200 OK with updated_at
+    let r1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/kiln/chats/{cid}"))
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"chat":{"title":"Tab A","messages":[{"role":"user","content":"v1"}]}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    let j1: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(r1.into_body(), 65536).await.unwrap())
+            .unwrap();
+    let ts1 = j1["updated_at"].as_u64().unwrap();
+
+    // 2. Tab A updates chat using expected_updated_at == ts1 -> 200 OK
+    let r2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/kiln/chats/{cid}"))
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_updated_at": ts1,
+                        "chat": {"title": "Tab A v2", "messages": [{"role":"user","content":"v1"}, {"role":"assistant","content":"v2"}]}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+
+    // 3. Stale Tab B attempts save with old expected_updated_at (ts1) -> 409 Conflict!
+    let r3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/kiln/chats/{cid}"))
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_updated_at": ts1,
+                        "chat": {"title": "Stale Tab B", "messages": [{"role":"user","content":"stale"}]}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::CONFLICT);
+    let j3: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(r3.into_body(), 65536).await.unwrap())
+            .unwrap();
+    assert_eq!(j3["server_chat"]["title"], "Tab A v2");
+
+    // 4. Clean up test chat
+    let del = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/kiln/chats/{cid}"))
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del.status(), StatusCode::OK);
+}

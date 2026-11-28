@@ -19,6 +19,136 @@ use tokio::sync::Mutex;
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(300);
 const REAP_INTERVAL: Duration = Duration::from_secs(5);
+/// Maximum automatic restarts allowed within `CRASH_WINDOW` before opening the circuit breaker.
+pub const MAX_CRASHES_PER_WINDOW: u32 = 5;
+/// Sliding window used to cap crash-restart loops.
+pub const CRASH_WINDOW: Duration = Duration::from_secs(300);
+/// Continuous uptime after which the consecutive crash counter resets to 0 ("healthy").
+pub const STABLE_RESET_DURATION: Duration = Duration::from_secs(60);
+/// Base exponential backoff delay before restarting a crashed backend (500ms -> 1s -> 2s -> 4s -> 8s -> 16s).
+pub const BASE_BACKOFF_MS: u64 = 500;
+pub const MAX_BACKOFF_MS: u64 = 16_000;
+
+/// Compute exponential backoff delay in milliseconds for consecutive crash attempt `attempt` (1-indexed).
+pub fn crash_backoff_ms(attempt: u32) -> u64 {
+    let shift = attempt.saturating_sub(1).min(5);
+    BASE_BACKOFF_MS
+        .saturating_mul(1u64 << shift)
+        .min(MAX_BACKOFF_MS)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoverySnapshot {
+    pub model: String,
+    /// `"healthy"` | `"recovering"` | `"degraded"` | `"circuit_open"`
+    pub state: String,
+    pub consecutive_failures: u32,
+    pub total_restarts: u32,
+    pub crashes_in_window: u32,
+    pub max_crashes_per_window: u32,
+    pub retry_in_secs: u64,
+    pub last_error: Option<String>,
+    pub last_crash_at: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+struct CrashState {
+    state: String,
+    window_crashes: Vec<Instant>,
+    consecutive_failures: u32,
+    total_restarts: u32,
+    backoff_until: Option<Instant>,
+    last_error: Option<String>,
+    last_crash_at: Option<u64>,
+}
+
+impl Default for CrashState {
+    fn default() -> Self {
+        Self {
+            state: "healthy".into(),
+            window_crashes: Vec::new(),
+            consecutive_failures: 0,
+            total_restarts: 0,
+            backoff_until: None,
+            last_error: None,
+            last_crash_at: None,
+        }
+    }
+}
+
+impl CrashState {
+    fn prune_window(&mut self, now: Instant) {
+        self.window_crashes
+            .retain(|&t| now.saturating_duration_since(t) <= CRASH_WINDOW);
+    }
+
+    fn record_crash(
+        &mut self,
+        now: Instant,
+        uptime: Duration,
+        err: String,
+    ) -> Result<Duration, u64> {
+        self.prune_window(now);
+        if uptime >= STABLE_RESET_DURATION {
+            self.consecutive_failures = 0;
+        }
+        self.window_crashes.push(now);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.total_restarts = self.total_restarts.saturating_add(1);
+        self.last_error = Some(err);
+        self.last_crash_at = Some(now_ms() / 1000);
+
+        if self.window_crashes.len() as u32 > MAX_CRASHES_PER_WINDOW {
+            let cooldown = Duration::from_millis(MAX_BACKOFF_MS);
+            self.backoff_until = Some(now + cooldown);
+            self.state = "circuit_open".into();
+            return Err(cooldown.as_secs().max(1));
+        }
+
+        let delay = Duration::from_millis(crash_backoff_ms(self.consecutive_failures));
+        self.backoff_until = Some(now + delay);
+        self.state = "recovering".into();
+        Ok(delay)
+    }
+
+    fn mark_recovered(&mut self) {
+        self.backoff_until = None;
+        self.state = if self.total_restarts > 0 {
+            "degraded".into()
+        } else {
+            "healthy".into()
+        };
+    }
+
+    fn mark_stable(&mut self) {
+        self.consecutive_failures = 0;
+        self.backoff_until = None;
+        self.state = "healthy".into();
+    }
+
+    fn snapshot(&self, model: &str, now: Instant) -> RecoverySnapshot {
+        let crashes_in_window = self
+            .window_crashes
+            .iter()
+            .filter(|&&t| now.saturating_duration_since(t) <= CRASH_WINDOW)
+            .count() as u32;
+        let retry_in_secs = self
+            .backoff_until
+            .and_then(|u| u.checked_duration_since(now))
+            .map_or(0, |d| d.as_secs());
+        RecoverySnapshot {
+            model: model.to_string(),
+            state: self.state.clone(),
+            consecutive_failures: self.consecutive_failures,
+            total_restarts: self.total_restarts,
+            crashes_in_window,
+            max_crashes_per_window: MAX_CRASHES_PER_WINDOW,
+            retry_in_secs,
+            last_error: self.last_error.clone(),
+            last_crash_at: self.last_crash_at,
+        }
+    }
+}
 
 /// Minimum supported `llama.cpp` build number (older builds lack `--kv-unified`, `--slot-save-path`,
 /// and reliable Apple Silicon Metal Flash Attention).
@@ -273,6 +403,10 @@ pub struct BackendInfo {
     pub telemetry: TelemetrySnapshot,
     /// Per-slot busy & cache assignment state.
     pub slots: Vec<SlotInfo>,
+    /// Number of queued requests waiting in the per-client fairness scheduler.
+    pub queued_waiters: usize,
+    /// Current backend health/recovery state (`"healthy"`, `"recovering"`, `"degraded"`, `"circuit_open"`).
+    pub health_state: String,
 }
 
 type Slot = Arc<Mutex<Option<Backend>>>;
@@ -283,6 +417,7 @@ pub struct Supervisor {
     budget: u64,
     cache_dir: PathBuf,
     slots: std::sync::Mutex<HashMap<String, Slot>>,
+    recovery: std::sync::Mutex<HashMap<String, CrashState>>,
 }
 
 impl Supervisor {
@@ -303,7 +438,28 @@ impl Supervisor {
             budget,
             cache_dir,
             slots: Default::default(),
+            recovery: Default::default(),
         })
+    }
+
+    pub fn recovery_states(&self) -> Vec<RecoverySnapshot> {
+        let now = Instant::now();
+        let guard = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<RecoverySnapshot> =
+            guard.iter().map(|(m, st)| st.snapshot(m, now)).collect();
+        out.sort_by(|a, b| a.model.cmp(&b.model));
+        out
+    }
+
+    fn health_state_for(&self, model: &str, uptime: Duration) -> String {
+        let mut guard = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = guard.get_mut(model) {
+            if uptime >= STABLE_RESET_DURATION && st.state != "healthy" {
+                st.mark_stable();
+            }
+            return st.state.clone();
+        }
+        "healthy".into()
     }
 
     pub fn config_snapshot(&self) -> Config {
@@ -500,7 +656,8 @@ impl Supervisor {
         Ok((p, kept, dropped))
     }
 
-    /// Get a ready backend for `model`, starting it if needed (R5), restarting once after a crash (R7).
+    /// Get a ready backend for `model`, starting it if needed (R5), or restarting with exponential
+    /// backoff and window capping after a crash (resets automatically after 60s of stable uptime).
     pub async fn acquire(&self, model: &Model) -> Result<Lease> {
         if let Some(reason) = &model.unservable {
             bail!("model {} cannot be served: {reason}", model.name);
@@ -510,31 +667,109 @@ impl Supervisor {
         if let Some(b) = guard.as_mut() {
             let status = b.child.try_wait();
             if matches!(status, Ok(None)) {
+                if b.started.elapsed() >= STABLE_RESET_DURATION {
+                    let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = rec.get_mut(&model.name) {
+                        st.mark_stable();
+                    }
+                }
                 return Ok(b.lease());
             }
             let tail = log_tail(&b.log_path, 15);
-            if b.restarts > 0 {
-                *guard = None;
-                bail!(
-                    "backend for {} crashed again after a restart; log tail:\n{tail}",
-                    model.name
-                );
-            }
-            tracing::warn!(model = %model.name, ?status, "backend exited; restarting once");
+            let uptime = b.started.elapsed();
+            let err_summary = format!("backend exited unexpectedly ({status:?})");
             *guard = None;
-            return match self.start(model, 1).await {
+
+            let (delay, total_restarts) = {
+                let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                let st = rec.entry(model.name.clone()).or_default();
+                match st.record_crash(Instant::now(), uptime, err_summary.clone()) {
+                    Ok(d) => (d, st.total_restarts),
+                    Err(wait_secs) => {
+                        bail!(
+                            "backend for {} tripped crash circuit breaker ({MAX_CRASHES_PER_WINDOW} crashes in {}s); retry in {wait_secs}s; log tail:\n{tail}",
+                            model.name,
+                            CRASH_WINDOW.as_secs()
+                        );
+                    }
+                }
+            };
+            tracing::warn!(
+                model = %model.name,
+                restarts = total_restarts,
+                backoff_ms = delay.as_millis() as u64,
+                ?status,
+                "backend exited; retrying after exponential backoff"
+            );
+            tokio::time::sleep(delay).await;
+            return match self.start(model, total_restarts).await {
                 Ok(nb) => {
                     let lease = nb.lease();
                     *guard = Some(nb);
+                    let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = rec.get_mut(&model.name) {
+                        st.mark_recovered();
+                    }
                     Ok(lease)
                 }
-                Err(e) => Err(anyhow!("{e:#}\nprevious crash log:\n{tail}")),
+                Err(e) => {
+                    let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(st) = rec.get_mut(&model.name) {
+                        st.last_error = Some(format!("{e:#}"));
+                    }
+                    Err(anyhow!("{e:#}\nprevious crash log:\n{tail}"))
+                }
             };
         }
-        let nb = self.start(model, 0).await?;
-        let lease = nb.lease();
-        *guard = Some(nb);
-        Ok(lease)
+
+        // Check active circuit-breaker cooldown before cold-starting a repeatedly crashing model.
+        {
+            let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(st) = rec.get_mut(&model.name) {
+                let now = Instant::now();
+                st.prune_window(now);
+                if st.state == "circuit_open" {
+                    if let Some(until) = st.backoff_until {
+                        if until > now {
+                            let rem = until.duration_since(now).as_secs().max(1);
+                            bail!(
+                                "backend for {} is in crash cooldown ({} crashes in {}s); retry in {rem}s",
+                                model.name,
+                                st.window_crashes.len(),
+                                CRASH_WINDOW.as_secs()
+                            );
+                        }
+                    }
+                    // Cooldown expired — allow a probe restart.
+                    st.state = "recovering".into();
+                    st.backoff_until = None;
+                }
+            }
+        }
+
+        let prior_restarts = self
+            .recovery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&model.name)
+            .map_or(0, |st| st.total_restarts);
+        match self.start(model, prior_restarts).await {
+            Ok(nb) => {
+                let lease = nb.lease();
+                *guard = Some(nb);
+                let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = rec.get_mut(&model.name) {
+                    st.mark_recovered();
+                }
+                Ok(lease)
+            }
+            Err(e) => {
+                let mut rec = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                let st = rec.entry(model.name.clone()).or_default();
+                let _ = st.record_crash(Instant::now(), Duration::ZERO, format!("{e:#}"));
+                Err(e)
+            }
+        }
     }
 
     async fn start(&self, model: &Model, restarts: u32) -> Result<Backend> {
@@ -726,6 +961,8 @@ impl Supervisor {
                 rss_bytes: pid.and_then(process_rss_bytes),
                 telemetry: b.router.telemetry.snapshot(b.router.slot_dir()),
                 slots: b.router.slot_states(),
+                queued_waiters: b.router.queued_waiters(),
+                health_state: self.health_state_for(&b.model.name, b.started.elapsed()),
             });
         }
         out.sort_by(|a, b| a.model.cmp(&b.model));
@@ -838,5 +1075,35 @@ mod tests {
     fn sanitizes_names() {
         assert_eq!(sanitize("gpt-oss:20b"), "gpt-oss_20b");
         assert_eq!(sanitize("hf:org/repo/f"), "hf_org_repo_f");
+    }
+
+    #[test]
+    fn crash_recovery_backoff_window_cap_and_stability_reset() {
+        assert_eq!(crash_backoff_ms(1), 500);
+        assert_eq!(crash_backoff_ms(2), 1_000);
+        assert_eq!(crash_backoff_ms(3), 2_000);
+        assert_eq!(crash_backoff_ms(4), 4_000);
+        assert_eq!(crash_backoff_ms(5), 8_000);
+        assert_eq!(crash_backoff_ms(6), 16_000);
+        assert_eq!(crash_backoff_ms(10), 16_000);
+
+        let now = Instant::now();
+        let mut st = CrashState::default();
+        for attempt in 1..=MAX_CRASHES_PER_WINDOW {
+            let d = st
+                .record_crash(now, Duration::from_secs(5), format!("crash #{attempt}"))
+                .expect("within window cap");
+            assert_eq!(d.as_millis() as u64, crash_backoff_ms(attempt));
+            assert_eq!(st.state, "recovering");
+        }
+        // Exceeding MAX_CRASHES_PER_WINDOW trips circuit breaker
+        let tripped = st.record_crash(now, Duration::from_secs(5), "crash overflow".into());
+        assert!(tripped.is_err());
+        assert_eq!(st.state, "circuit_open");
+
+        // Stable uptime resets consecutive failure counter & returns to healthy
+        st.mark_stable();
+        assert_eq!(st.consecutive_failures, 0);
+        assert_eq!(st.state, "healthy");
     }
 }
