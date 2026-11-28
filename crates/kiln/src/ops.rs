@@ -4,7 +4,9 @@ use anyhow::{bail, Context, Result};
 use kiln_core::config::{home_dir, Config};
 use kiln_core::supervisor::{parse_llama_build, MIN_LLAMA_BUILD};
 use kiln_core::{LlamaServer, Registry, Roots};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 fn gib(b: u64) -> String {
     format!("{:.1} GB", b as f64 / 1e9)
