@@ -95,15 +95,11 @@ fn is_readable_article_url(url: &str) -> bool {
     let low = url.to_ascii_lowercase();
     // Google News RSS URLs are JS-redirect wrappers; keep them as timestamped headline citations
     // while prioritizing direct article URLs (BBC, NPR, DDG, HN, docs, blogs) for full-text reading.
-    if low.contains("news.google.com/rss/articles/")
+    !(low.contains("news.google.com/rss/articles/")
         || low.ends_with(".pdf")
         || low.contains("youtube.com/")
         || low.contains("twitter.com/")
-        || low.contains("x.com/")
-    {
-        return false;
-    }
-    true
+        || low.contains("x.com/"))
 }
 
 /// `POST /kiln/research` — Stream an autonomous 4-stage Deep Research run over SSE.
