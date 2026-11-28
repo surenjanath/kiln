@@ -13,6 +13,7 @@ pub mod hf_pull;
 pub mod mcp;
 pub mod ollama;
 pub mod rag_api;
+pub mod research;
 pub mod sandbox;
 pub mod think;
 pub mod version;
@@ -336,6 +337,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/kiln/kb/{id}/url", post(rag_api::ingest_url))
         .route("/kiln/web/search", post(rag_api::web_search_endpoint))
+        .route("/kiln/news/search", post(rag_api::news_search_endpoint))
+        .route("/kiln/research", post(research::run_deep_research))
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)

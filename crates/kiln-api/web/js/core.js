@@ -10,6 +10,7 @@ const BUILTIN_TOOL_DEFS = {
   json_check: { type: 'function', function: { name: 'json_check', description: 'Validate and pretty-format a JSON string.', parameters: { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] } } },
   web_fetch: { type: 'function', function: { name: 'web_fetch', description: 'Fetch readable text from an http:// or https:// URL or JSON API.', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
   web_search: { type: 'function', function: { name: 'web_search', description: 'Search the live web (DuckDuckGo) and return top titles, URLs, and snippets.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } }, required: ['query'] } } },
+  news_search: { type: 'function', function: { name: 'news_search', description: 'Fetch live breaking news headlines, publication dates, summaries, and direct article URLs (BBC, NPR, Google News, Hacker News).', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } } } } },
   kb_search: { type: 'function', function: { name: 'kb_search', description: 'Search local Kiln Knowledge Base collections using BM25 retrieval.', parameters: { type: 'object', properties: { query: { type: 'string' }, collection: { type: 'string' }, top_k: { type: 'integer' } }, required: ['query'] } } },
 };
 const GEM_EMOJIS = ['🔥', '⚡', '🔬', '✍️', '📊', '💡', '🎓', '🛡️', '🚀', '🧠', '🎨', '🛠️', '🌐', '📈', '🤖'];

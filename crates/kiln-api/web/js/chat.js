@@ -11,6 +11,7 @@ const DEFAULT_PROMPTS = [
   { slash: '/review', title: 'Senior Code Review', body: 'Do a concise senior engineering review focusing on correctness, security, edge cases, and performance:\n\n' },
   { slash: '/sql', title: 'SQL Query & Schema Designer', body: 'Write an optimized SQL query with index recommendations for:\n\n' },
   { slash: '/summarize', title: 'Executive Bullet Summary', body: 'Summarize the following into key takeaways, action items, and open risks:\n\n' },
+  { slash: '/research', title: 'Run 4-Stage Deep Research (News + Web + Full Articles)', body: '/research ', isAction: true },
   { slash: '/swarm', title: 'Launch Sandboxed Swarm Task', body: '/swarm ', isAction: true },
 ];
 
@@ -340,6 +341,12 @@ function startChatWithGem(gem) {
   if (gem.model && allModels.some(m => m.name === gem.model && m.servable)) {
     $('#model-select').value = gem.model; updateModelMeta();
   }
+  // Auto-enable 4-stage Deep Research mode when switching to the built-in Deep Researcher Gem
+  const resCb = $('#opt-research');
+  if (resCb) {
+    resCb.checked = gem.id === 'deep-researcher';
+    if ($('#opt-research-depth')) $('#opt-research-depth').style.display = resCb.checked ? 'inline-block' : 'none';
+  }
   $('#opt-temp').value = String(gem.temperature ?? 0.4);
   $('#opt-max').value = gem.max_tokens > 0 ? String(gem.max_tokens) : '';
   $('#opt-think').checked = Boolean(gem.think);
@@ -548,6 +555,24 @@ function buildMsgEl(m, idx) {
   const bubble = document.createElement('div'); bubble.className = 'bubble';
 
   if (m.role === 'assistant') {
+    if (m.researchTrace) {
+      const rt = m.researchTrace;
+      const det = document.createElement('details'); det.className = 'tool-box';
+      const sum = document.createElement('summary');
+      const rCount = (rt.reads || []).filter(r => r.ok).length;
+      const sCount = (m.webSources || []).length;
+      sum.textContent = `🔬 Deep Research Trace · ${(rt.queries || []).length} queries · ${sCount} sources · ${rCount} full articles read`;
+      const body = document.createElement('div'); body.className = 'tool-body';
+      const lines = [];
+      if (rt.focus) lines.push(`Goal: ${rt.focus}`);
+      if (rt.queries?.length) lines.push(`Planned Queries:\n  • ${rt.queries.join('\n  • ')}`);
+      if (rt.reads?.length) {
+        lines.push('Articles Read:\n' + rt.reads.map(r => `  ${r.ok ? '✓' : '·'} ${r.title} (${r.ok ? (r.chars / 1000).toFixed(1) + 'k chars' : 'headline only'})`).join('\n'));
+      }
+      body.textContent = lines.join('\n\n');
+      det.append(sum, body);
+      bubble.appendChild(det);
+    }
     if (m.toolRuns?.length) {
       for (const tr of m.toolRuns) {
         const det = document.createElement('details'); det.className = 'tool-box';
@@ -616,6 +641,34 @@ function buildMsgEl(m, idx) {
           showToast('Loaded into Swarm Studio — click Enhance or Run!', 'ok');
         };
         acts.append(fk, sw);
+        if (m.researchTrace && (m.content || '').length > 120) {
+          const saveKb = document.createElement('button'); saveKb.className = 'btn sm'; saveKb.textContent = '📚 Save to KB';
+          saveKb.title = 'Save this Deep Research report into your local Knowledge Base';
+          saveKb.onclick = async () => {
+            saveKb.disabled = true; saveKb.textContent = 'Saving…';
+            try {
+              let col = allKbCollections.find(c => c.id === 'deep-research-archive');
+              if (!col) {
+                col = await fetch(originUrl + '/kiln/kb', {
+                  method: 'POST', headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ name: 'Deep Research Archive', description: 'Saved Kiln Deep Research reports' }),
+                }).then(r => r.json());
+              }
+              const fname = ((m.researchTrace?.focus || 'research-report').slice(0, 48).replace(/[^a-zA-Z0-9_-]+/g, '-') + '.md');
+              await fetch(`${originUrl}/kiln/kb/${encodeURIComponent(col.id)}/docs`, {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ name: fname, content: m.content, source: 'deep-research' }),
+              });
+              if (typeof loadKbCollections === 'function') await loadKbCollections();
+              saveKb.textContent = 'Saved ✓';
+              showToast(`Saved report to "${col.name}" Knowledge Base!`, 'ok');
+            } catch (e) {
+              saveKb.textContent = '📚 Save to KB';
+              showToast('Could not save to KB: ' + e.message, 'err');
+            } finally { saveKb.disabled = false; }
+          };
+          acts.appendChild(saveKb);
+        }
       }
       if (typeof idx === 'number' && idx === currentChat().messages.length - 1) {
         const rg = document.createElement('button'); rg.className = 'btn sm'; rg.textContent = '↻ Regen';
@@ -660,6 +713,10 @@ $('#chat-kb-select')?.addEventListener('change', (e) => {
 $('#opt-json-mode')?.addEventListener('change', (e) => {
   const bar = $('#chat-json-bar');
   if (bar) bar.style.display = e.target.value === 'custom' ? 'block' : 'none';
+});
+$('#opt-research')?.addEventListener('change', (e) => {
+  const depthEl = $('#opt-research-depth');
+  if (depthEl) depthEl.style.display = e.target.checked ? 'inline-block' : 'none';
 });
 function buildStructuredResponseFormat() {
   const mode = $('#opt-json-mode')?.value || '';
@@ -746,6 +803,13 @@ async function sendMessage(overrideText) {
     }
   }
 
+  // Special /research <topic> slash command triggers autonomous 4-stage Deep Research!
+  let forceResearch = false;
+  if (overrideText == null && text.startsWith('/research ')) {
+    text = text.slice(10).trim();
+    forceResearch = true;
+  }
+
   $('#slash-menu').style.display = 'none';
   const chat = currentChat();
   const gem = activeGemForChat(chat);
@@ -787,6 +851,106 @@ async function sendMessage(overrideText) {
 
   abortCtrl = new AbortController();
   $('#btn-send').style.display = 'none'; $('#btn-stop-gen').style.display = 'inline-flex';
+
+  const useDeepResearch = forceResearch || Boolean($('#opt-research')?.checked);
+  if (useDeepResearch && text) {
+    assistantMsg.researchTrace = { focus: text, queries: [], reads: [] };
+    const statusBox = document.createElement('div');
+    statusBox.style.cssText = 'padding:9px 11px;margin-bottom:10px;border-radius:9px;border:1px solid var(--border-hi);background:var(--bg);font-size:12px;font-family:var(--mono);color:var(--text-dim);white-space:pre-wrap;line-height:1.5';
+    statusBox.textContent = '🔬 Starting Autonomous 4-Stage Deep Research…';
+    liveBubble.insertBefore(statusBox, liveCd);
+
+    const kbCols = [];
+    const chatKb = $('#chat-kb-select')?.value || chat.kbId || '';
+    if (chatKb) kbCols.push(chatKb);
+    if (gem?.kb_collections?.length) {
+      for (const cid of gem.kb_collections) if (!kbCols.includes(cid)) kbCols.push(cid);
+    }
+
+    try {
+      const tStart = performance.now();
+      const resp = await fetch(originUrl + '/kiln/research', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: abortCtrl.signal,
+        body: JSON.stringify({
+          query: text,
+          model,
+          gem_id: gem?.id || '',
+          kb_collections: kbCols,
+          think: $('#opt-think').checked,
+          system_prompt: (chat.systemPrompt || '').trim(),
+          depth: $('#opt-research-depth')?.value || 'standard',
+        }),
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      const logLines = ['🔬 Starting Autonomous 4-Stage Deep Research…'];
+      let lastRender = 0;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith('data:')) continue;
+          let ev;
+          try { ev = JSON.parse(line.slice(5).trim()); } catch { continue; }
+          if (ev.type === 'status') {
+            logLines.push(`▸ ${ev.message}`);
+            statusBox.textContent = logLines.slice(-8).join('\n');
+            $('#live-speed').textContent = ev.message.slice(0, 44);
+          } else if (ev.type === 'plan') {
+            assistantMsg.researchTrace.focus = ev.focus || text;
+            assistantMsg.researchTrace.queries = ev.queries || [];
+            logLines.push(`🧭 Planned ${(ev.queries || []).length} queries: ${(ev.queries || []).join(' | ')}`);
+            statusBox.textContent = logLines.slice(-8).join('\n');
+          } else if (ev.type === 'read') {
+            assistantMsg.researchTrace.reads.push({ title: ev.title, url: ev.url, chars: ev.chars || 0, ok: Boolean(ev.ok) });
+            logLines.push(`  ${ev.ok ? '✓' : '·'} Read: ${(ev.title || ev.url).slice(0, 56)}${ev.ok ? ` (${(ev.chars / 1000).toFixed(1)}k chars)` : ''}`);
+            statusBox.textContent = logLines.slice(-8).join('\n');
+          } else if (ev.type === 'sources') {
+            assistantMsg.webSources = (ev.sources || []).map(s => ({
+              title: `[${s.id}] ${s.title}${s.source ? ' — ' + s.source : ''}`,
+              url: s.url,
+              snippet: s.pub_date ? `${s.pub_date} · ${s.snippet || ''}` : (s.snippet || ''),
+            }));
+          } else if (ev.type === 'delta') {
+            if (ev.thinking) assistantMsg.thinking += ev.thinking;
+            if (ev.content) assistantMsg.content += ev.content;
+            const now = performance.now();
+            if (now - lastRender >= 80) {
+              lastRender = now;
+              const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+              const elapsed = ((now - tStart) / 1000).toFixed(1);
+              renderMarkdownSafe(liveCd, assistantMsg.content || (assistantMsg.thinking ? `Thinking… (${elapsed}s)` : ''));
+              const cur = document.createElement('span'); cur.className = 'stream-cursor';
+              liveCd.appendChild(cur);
+              $('#live-speed').textContent = `🔬 Synthesizing… ${elapsed}s`;
+              if (nearBottom) box.scrollTop = box.scrollHeight;
+            }
+          } else if (ev.type === 'done') {
+            assistantMsg.hud = ev.hud || null;
+          } else if (ev.type === 'error') {
+            throw new Error(ev.message || 'Research error');
+          }
+        }
+      }
+    } catch (e) {
+      if (e.name !== 'AbortError') assistantMsg.content += `\n\n[Deep Research Error: ${e.message}]`;
+    } finally {
+      abortCtrl = null;
+      $('#btn-send').style.display = 'inline-flex'; $('#btn-stop-gen').style.display = 'none';
+      $('#live-speed').textContent = '';
+      saveChats(); renderMessages(); refreshStatus();
+    }
+    return;
+  }
 
   const apiMsgs = [];
   const sysParts = [];
@@ -853,7 +1017,7 @@ async function sendMessage(overrideText) {
   try {
     let turn = 0;
     const tGenStart = performance.now();
-    while (turn < 3) {
+    while (turn < 8) {
       turn++;
       const res = await streamCompletion({
         model, messages: apiMsgs, tools: enabledTools, temperature, max_tokens, think, responseFormat, signal: abortCtrl.signal,
@@ -877,8 +1041,10 @@ async function sendMessage(overrideText) {
         });
         for (const tc of res.toolCalls) {
           let parsedArgs = {}; try { parsedArgs = JSON.parse(tc.arguments || '{}'); } catch {}
+          $('#live-speed').textContent = `🛠 Running ${tc.name}…`;
+          renderMarkdownSafe(liveCd, (assistantMsg.content ? assistantMsg.content + '\n\n' : '') + `*Running tool \`${tc.name}\`…*`);
           const tr = await fetch(originUrl + '/kiln/tools/execute', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json' }, signal: abortCtrl.signal,
             body: JSON.stringify({ name: tc.name, arguments: parsedArgs })
           }).then(r => r.json());
           assistantMsg.toolRuns.push({ name: tc.name, args: parsedArgs, output: tr.output });

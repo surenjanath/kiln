@@ -395,6 +395,31 @@ pub async fn run_tool(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -
         };
         return Json(json!({ "name": name, "output": output })).into_response();
     }
+    if name == "news_search" {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
+        let output = match crate::rag_api::perform_news_search(query, limit).await {
+            Ok(items) if items.is_empty() => "No live news stories found.".into(),
+            Ok(items) => items
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    format!(
+                        "{}. [{} · {}] {}\n   URL: {}\n   {}",
+                        i + 1,
+                        n.source,
+                        n.pub_date,
+                        n.title,
+                        n.url,
+                        n.snippet
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            Err(e) => format!("news_search error: {e}"),
+        };
+        return Json(json!({ "name": name, "output": output })).into_response();
+    }
     if name == "kb_search" {
         let query = args.get("query").and_then(Value::as_str).unwrap_or("");
         let top_k = args.get("top_k").and_then(Value::as_u64).unwrap_or(4) as usize;

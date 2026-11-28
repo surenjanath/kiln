@@ -17,10 +17,248 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use kiln_core::rag::format_rag_context;
-use kiln_core::tools::{html_to_text, parse_ddg_html, WebSearchResult};
+use kiln_core::tools::{
+    html_to_text, is_generic_homepage, parse_ddg_html, parse_rss_items, NewsItem, WebSearchResult,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
+
+/// Detect whether a prompt is asking for today's breaking news / current events.
+pub fn is_news_query(q: &str) -> bool {
+    let l = q.to_ascii_lowercase();
+    [
+        "news",
+        "today",
+        "headlines",
+        "breaking",
+        "latest",
+        "happening",
+        "this week",
+        "current events",
+        "recent developments",
+        "update on",
+    ]
+    .iter()
+    .any(|kw| l.contains(kw))
+}
+
+/// Detect whether a query is purely asking for general top headlines (not a specific narrow topic).
+fn is_general_news_query(q: &str) -> bool {
+    let cleaned: Vec<&str> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .collect();
+    let generic = [
+        "research",
+        "search",
+        "find",
+        "get",
+        "show",
+        "give",
+        "me",
+        "the",
+        "latest",
+        "top",
+        "breaking",
+        "today",
+        "todays",
+        "news",
+        "headlines",
+        "stories",
+        "events",
+        "current",
+        "whats",
+        "what",
+        "is",
+        "happening",
+        "in",
+        "world",
+        "around",
+        "right",
+        "now",
+        "update",
+        "updates",
+        "summary",
+        "brief",
+        "daily",
+    ];
+    let specific_count = cleaned
+        .iter()
+        .filter(|w| !generic.contains(&w.to_ascii_lowercase().as_str()))
+        .count();
+    specific_count == 0
+}
+
+/// Fetch live Hacker News stories (front page or query search) via Algolia API.
+pub async fn perform_hn_search(query: &str, limit: usize) -> Vec<NewsItem> {
+    let limit = limit.clamp(1, 10);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(7))
+        .user_agent(format!("kiln/{}", crate::VERSION))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return vec![],
+    };
+    let url = if query.trim().is_empty() || is_general_news_query(query) {
+        format!("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage={limit}")
+    } else {
+        format!(
+            "https://hn.algolia.com/api/v1/search?query={}&tags=story&hitsPerPage={limit}",
+            encode_query(query.trim())
+        )
+    };
+    let Ok(resp) = client.get(&url).send().await else {
+        return vec![];
+    };
+    let Ok(v) = resp.json::<Value>().await else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for hit in v
+        .get("hits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let title = hit
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let story_url = hit
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("http"))
+            .map(String::from)
+            .unwrap_or_else(|| {
+                let oid = hit.get("objectID").and_then(Value::as_str).unwrap_or("");
+                format!("https://news.ycombinator.com/item?id={oid}")
+            });
+        let created = hit.get("created_at").and_then(Value::as_str).unwrap_or("");
+        let pts = hit.get("points").and_then(Value::as_u64).unwrap_or(0);
+        let comments = hit.get("num_comments").and_then(Value::as_u64).unwrap_or(0);
+        if !title.is_empty() {
+            out.push(NewsItem {
+                title: title.to_string(),
+                url: story_url,
+                pub_date: created.chars().take(16).collect(),
+                source: "Hacker News".to_string(),
+                snippet: format!("{pts} points · {comments} comments on Hacker News"),
+            });
+        }
+    }
+    out
+}
+
+/// Fetch live breaking news from BBC World, NPR News, Google News RSS, and Hacker News in parallel.
+/// Returns real timestamped articles with direct readable URLs prioritized first.
+pub async fn perform_news_search(query: &str, limit: usize) -> Result<Vec<NewsItem>, String> {
+    let limit = limit.clamp(1, 20);
+    let q = query.trim();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(9))
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| format!("http client error: {e}"))?;
+
+    let general = q.is_empty() || is_general_news_query(q);
+    let gnews_url = if general {
+        "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en".to_string()
+    } else {
+        format!(
+            "https://news.google.com/rss/search?q={}&hl=en-US&gl=US&ceid=US:en",
+            encode_query(q)
+        )
+    };
+
+    let fetch_rss = |url: String, src: &'static str, max: usize| {
+        let c = client.clone();
+        async move {
+            match c.get(&url).send().await {
+                Ok(r) if r.status().is_success() => match r.text().await {
+                    Ok(xml) => parse_rss_items(&xml, src, max),
+                    Err(_) => vec![],
+                },
+                _ => vec![],
+            }
+        }
+    };
+
+    let (bbc, npr, gnews, hn) = if general {
+        tokio::join!(
+            fetch_rss(
+                "https://feeds.bbci.co.uk/news/world/rss.xml".into(),
+                "BBC World",
+                6
+            ),
+            fetch_rss("https://feeds.npr.org/1001/rss.xml".into(), "NPR News", 6),
+            fetch_rss(gnews_url, "Google News", 10),
+            perform_hn_search("", 5),
+        )
+    } else {
+        tokio::join!(
+            fetch_rss(
+                "https://feeds.bbci.co.uk/news/technology/rss.xml".into(),
+                "BBC Tech",
+                4
+            ),
+            async { Vec::<NewsItem>::new() },
+            fetch_rss(gnews_url, "Google News", 12),
+            perform_hn_search(q, 5),
+        )
+    };
+
+    // Interleave direct-article sources (BBC, NPR, HN) with Google News so both direct-readable
+    // articles and broad coverage are represented without duplicates.
+    let mut combined = Vec::new();
+    let mut seen_titles = HashSet::new();
+    let mut push_unique = |items: Vec<NewsItem>| {
+        for it in items {
+            let key: String = it
+                .title
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .take(42)
+                .collect();
+            if !key.is_empty() && seen_titles.insert(key) {
+                combined.push(it);
+            }
+        }
+    };
+
+    if general {
+        push_unique(bbc);
+        push_unique(npr);
+        push_unique(hn);
+        push_unique(gnews);
+    } else {
+        push_unique(gnews);
+        push_unique(hn);
+        // Filter BBC tech by any query word when topic-specific
+        let q_words: Vec<String> = q
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .filter(|w| w.len() >= 3)
+            .map(String::from)
+            .collect();
+        let matching_bbc: Vec<NewsItem> = bbc
+            .into_iter()
+            .filter(|it| {
+                let hay = format!("{} {}", it.title, it.snippet).to_ascii_lowercase();
+                q_words.iter().any(|w| hay.contains(w))
+            })
+            .collect();
+        push_unique(matching_bbc);
+    }
+
+    combined.truncate(limit);
+    Ok(combined)
+}
 
 /// Execute a live zero-API-key web search via DuckDuckGo HTML endpoint (with Instant Answer fallback).
 pub async fn perform_web_search(query: &str, limit: usize) -> Result<Vec<WebSearchResult>, String> {
@@ -359,31 +597,67 @@ fn default_search_limit() -> usize {
 }
 
 pub async fn web_search_endpoint(Json(req): Json<WebSearchReq>) -> Response {
-    match perform_web_search(&req.query, req.limit).await {
-        Ok(results) => {
-            let mut context = String::new();
-            if !results.is_empty() {
-                context.push_str(
-                    "## Live Web Search Results\nUse these current web results to ground your answer and cite URLs where helpful:\n",
-                );
-                for (i, r) in results.iter().enumerate() {
-                    context.push_str(&format!(
-                        "\n{}. **{}** ({})\n   {}\n",
-                        i + 1,
-                        r.title,
-                        r.url,
-                        r.snippet
-                    ));
+    let mut results = Vec::new();
+    // If the user is asking for today's news / latest events, pull live RSS news feeds first so
+    // we return real timestamped news stories instead of generic news homepages!
+    if is_news_query(&req.query) {
+        if let Ok(news) = perform_news_search(&req.query, req.limit.max(6)).await {
+            for n in news {
+                results.push(WebSearchResult {
+                    title: if n.pub_date.is_empty() {
+                        format!("{} — {}", n.title, n.source)
+                    } else {
+                        format!("{} — {} ({})", n.title, n.source, n.pub_date)
+                    },
+                    url: n.url,
+                    snippet: n.snippet,
+                });
+            }
+        }
+    }
+    if results.len() < req.limit {
+        if let Ok(web) = perform_web_search(&req.query, req.limit).await {
+            for r in web {
+                if !is_generic_homepage(&r.url) && !results.iter().any(|x| x.url == r.url) {
+                    results.push(r);
                 }
             }
-            Json(json!({
-                "query": req.query,
-                "count": results.len(),
-                "results": results,
-                "context": context,
-            }))
-            .into_response()
         }
+    }
+    results.truncate(req.limit.max(6));
+
+    let mut context = String::new();
+    if !results.is_empty() {
+        context.push_str(
+            "## Live Web & News Search Results\nUse these verified current articles/results (with their dates & URLs) to answer thoroughly and cite sources inline:\n",
+        );
+        for (i, r) in results.iter().enumerate() {
+            context.push_str(&format!(
+                "\n{}. **{}** ({})\n   {}\n",
+                i + 1,
+                r.title,
+                r.url,
+                r.snippet
+            ));
+        }
+    }
+    Json(json!({
+        "query": req.query,
+        "count": results.len(),
+        "results": results,
+        "context": context,
+    }))
+    .into_response()
+}
+
+pub async fn news_search_endpoint(Json(req): Json<WebSearchReq>) -> Response {
+    match perform_news_search(&req.query, req.limit.max(8)).await {
+        Ok(items) => Json(json!({
+            "query": req.query,
+            "count": items.len(),
+            "items": items,
+        }))
+        .into_response(),
         Err(e) => oai_error(StatusCode::BAD_GATEWAY, "upstream_error", e),
     }
 }

@@ -159,20 +159,27 @@ pub fn default_gems() -> Vec<Agent> {
             name: "Deep Researcher".into(),
             avatar: "🔬".into(),
             color: "#38bdf8".into(),
-            tagline: "First-principles technical analysis & structured comparisons".into(),
+            tagline: "Live web/news research, full-article synthesis & cited analysis".into(),
             category: "Research".into(),
             model: "ornith:35b".into(),
-            instructions: "You are a rigorous technical researcher and systems analyst. Break complex topics down from first principles. Structure answers with executive summary, quantitative trade-off tables, concrete bottlenecks, and actionable recommendations. Explicitly distinguish verified facts from assumptions.".into(),
+            instructions: "You are an autonomous deep research analyst with live web, news, and article-reading tools. NEVER summarize generic news homepages or describe what a website 'covers' — ALWAYS call `news_search` (for today's news/current events) or `web_search` (for technical/deep topics), then call `web_fetch` on 2-4 specific article URLs to read actual details, dates, numbers, and quotes. Structure your final report with an Executive Summary, themed Deep-Dive Findings citing specific dates/facts and inline [Source](url) links, and a verified Sources section.".into(),
             temperature: 0.3,
             max_tokens: 0,
             think: true,
-            tools: vec!["calculator".into(), "datetime".into()],
+            tools: vec![
+                "news_search".into(),
+                "web_search".into(),
+                "web_fetch".into(),
+                "kb_search".into(),
+                "calculator".into(),
+                "datetime".into(),
+            ],
             knowledge: vec![],
             kb_collections: vec![],
             starters: vec![
-                "Compare quantized KV caches (q8_0 vs q4_0) on Apple Silicon".into(),
-                "Break down the pros and cons of MoE vs dense local LLMs".into(),
-                "Design an evaluation rubric for local coding agents".into(),
+                "Research the biggest breaking news stories today across world, tech, and science".into(),
+                "Deep dive on the latest local LLM inference optimizations on Apple Silicon".into(),
+                "Compare current open-weight coding models with benchmarks and trade-offs".into(),
             ],
             builtin: true,
             updated_at: ts,
@@ -288,7 +295,35 @@ impl AgentStore {
 
     pub fn list(&self) -> Vec<Agent> {
         match std::fs::read_to_string(&self.path) {
-            Ok(s) => serde_json::from_str::<Vec<Agent>>(&s).unwrap_or_else(|_| default_gems()),
+            Ok(s) => {
+                let mut agents =
+                    serde_json::from_str::<Vec<Agent>>(&s).unwrap_or_else(|_| default_gems());
+                // Auto-upgrade built-in Deep Researcher if saved from an earlier version before web/news tools existed.
+                let mut migrated = false;
+                for a in &mut agents {
+                    if a.builtin
+                        && a.id == "deep-researcher"
+                        && !a.tools.iter().any(|t| t == "news_search")
+                    {
+                        for tool in ["news_search", "web_search", "web_fetch", "kb_search"] {
+                            if !a.tools.iter().any(|t| t == tool) {
+                                a.tools.push(tool.into());
+                            }
+                        }
+                        if !a.instructions.contains("news_search") {
+                            a.instructions = "You are an autonomous deep research analyst with live web, news, and article-reading tools. NEVER summarize generic news homepages or describe what a website 'covers' — ALWAYS call `news_search` (for today's news/current events) or `web_search` (for technical/deep topics), then call `web_fetch` on 2-4 specific article URLs to read actual details, dates, numbers, and quotes. Structure your final report with an Executive Summary, themed Deep-Dive Findings citing specific dates/facts and inline [Source](url) links, and a verified Sources section.".into();
+                        }
+                        a.tagline =
+                            "Live web/news research, full-article synthesis & cited analysis"
+                                .into();
+                        migrated = true;
+                    }
+                }
+                if migrated {
+                    let _ = self.save_all(&agents);
+                }
+                agents
+            }
             Err(_) => {
                 let gems = default_gems();
                 let _ = self.save_all(&gems);

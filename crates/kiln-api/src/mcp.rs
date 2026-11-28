@@ -99,6 +99,17 @@ pub fn mcp_tool_definitions() -> Value {
             }
         },
         {
+            "name": "kiln_news_search",
+            "description": "Fetch live breaking news headlines, publication dates, summaries, and article URLs from BBC, NPR, Google News, and Hacker News.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Topic to search (or empty for top headlines today)" },
+                    "limit": { "type": "integer", "description": "Max stories (1-15, default 8)" }
+                }
+            }
+        },
+        {
             "name": "kiln_web_fetch",
             "description": "Fetch an http:// or https:// URL and extract clean readable text (stripping HTML/scripts/styles).",
             "inputSchema": {
@@ -331,6 +342,33 @@ async fn call_tool(st: &Arc<AppState>, name: &str, args: &Value) -> Value {
                             .join("\n\n");
                         tool_text(out, false)
                     }
+                }
+                Err(e) => tool_text(e, true),
+            }
+        }
+        "kiln_news_search" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
+            match rag_api::perform_news_search(query, limit).await {
+                Ok(items) if items.is_empty() => tool_text("No news stories found.".into(), false),
+                Ok(items) => {
+                    let out = items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| {
+                            format!(
+                                "{}. [{} · {}] {}\n   {}\n   {}",
+                                i + 1,
+                                n.source,
+                                n.pub_date,
+                                n.title,
+                                n.url,
+                                n.snippet
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    tool_text(out, false)
                 }
                 Err(e) => tool_text(e, true),
             }

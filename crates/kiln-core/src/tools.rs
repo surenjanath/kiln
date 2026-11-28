@@ -77,6 +77,20 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                     }
                 }
             })),
+            "news_search" => out.push(json!({
+                "type": "function",
+                "function": {
+                    "name": "news_search",
+                    "description": "Fetch live breaking news headlines, publication dates, summaries, and direct article URLs (Google News, BBC, NPR, Hacker News). Use this for today's news or recent events.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string", "description": "Topic to search (or empty / 'top' for today's top breaking headlines)" },
+                            "limit": { "type": "integer", "description": "Max news articles (1-12, default 8)" }
+                        }
+                    }
+                }
+            })),
             "kb_search" => out.push(json!({
                 "type": "function",
                 "function": {
@@ -329,6 +343,121 @@ pub struct WebSearchResult {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct NewsItem {
+    pub title: String,
+    pub url: String,
+    pub pub_date: String,
+    pub source: String,
+    pub snippet: String,
+}
+
+fn strip_cdata(s: &str) -> &str {
+    let t = s.trim();
+    t.strip_prefix("<![CDATA[")
+        .and_then(|x| x.strip_suffix("]]>"))
+        .unwrap_or(t)
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let Some(start) = block.find(&open) else {
+        return String::new();
+    };
+    let rest = &block[start + open.len()..];
+    let Some(gt) = rest.find('>') else {
+        return String::new();
+    };
+    let inner = &rest[gt + 1..];
+    let Some(end) = inner.find(&close) else {
+        return String::new();
+    };
+    decode_html_entities(strip_cdata(&inner[..end]))
+}
+
+/// Parse standard RSS 2.0 XML (`<item>...</item>`) into clean timestamped `NewsItem` records.
+pub fn parse_rss_items(xml: &str, default_source: &str, limit: usize) -> Vec<NewsItem> {
+    let limit = limit.clamp(1, 25);
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while out.len() < limit {
+        let Some(start) = rest.find("<item") else {
+            break;
+        };
+        let after_start = &rest[start..];
+        let Some(end) = after_start.find("</item>") else {
+            break;
+        };
+        let block = &after_start[..end + 7];
+        rest = &after_start[end + 7..];
+
+        let title = html_to_text(&extract_xml_tag(block, "title"), 240);
+        let url = extract_xml_tag(block, "link").trim().to_string();
+        let pub_date = extract_xml_tag(block, "pubDate").trim().to_string();
+        let raw_src = html_to_text(&extract_xml_tag(block, "source"), 80);
+        let source = if raw_src.is_empty() {
+            default_source.to_string()
+        } else {
+            raw_src
+        };
+        let raw_desc = extract_xml_tag(block, "description");
+        let snippet = html_to_text(&raw_desc, 360);
+
+        if !title.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
+            out.push(NewsItem {
+                title,
+                url,
+                pub_date,
+                source,
+                snippet,
+            });
+        }
+    }
+    out
+}
+
+/// Returns true if a URL is just a root domain or generic section landing page (not a specific article).
+pub fn is_generic_homepage(url: &str) -> bool {
+    let trimmed = url
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let path = match trimmed.find('/') {
+        Some(idx) => trimmed[idx..].trim_matches('/'),
+        None => return true,
+    };
+    if path.is_empty() {
+        return true;
+    }
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segs.len() == 1
+        && matches!(
+            segs[0],
+            "news"
+                | "world"
+                | "tech"
+                | "technology"
+                | "science"
+                | "business"
+                | "politics"
+                | "latest"
+                | "home"
+        )
+    {
+        return true;
+    }
+    if segs.len() == 2
+        && matches!(
+            segs[0],
+            "sections" | "section" | "category" | "topic" | "topics"
+        )
+    {
+        return true;
+    }
+    false
+}
+
 fn decode_html_entities(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&quot;", "\"")
@@ -460,5 +589,19 @@ mod tests {
         assert_eq!(parsed[0].title, "Kiln Local Server");
         assert_eq!(parsed[0].url, "https://example.com/kiln");
         assert_eq!(parsed[0].snippet, "Fast Rust local LLM server & studio.");
+
+        let sample_rss = r#"<rss><channel><item><title><![CDATA[Major AI Breakthrough Today]]></title><link>https://www.bbc.co.uk/news/articles/test123</link><pubDate>Fri, 27 Nov 2026 20:00:00 GMT</pubDate><source>BBC</source><description><![CDATA[<p>Researchers announced a 2x faster kernel.</p>]]></description></item></channel></rss>"#;
+        let news = parse_rss_items(sample_rss, "Feed", 5);
+        assert_eq!(news.len(), 1);
+        assert_eq!(news[0].title, "Major AI Breakthrough Today");
+        assert_eq!(news[0].source, "BBC");
+        assert!(news[0].snippet.contains("2x faster kernel"));
+        assert!(is_generic_homepage("https://www.cnn.com/"));
+        assert!(is_generic_homepage(
+            "https://www.npr.org/sections/research-news/"
+        ));
+        assert!(!is_generic_homepage(
+            "https://www.bbc.co.uk/news/articles/c8wy5p4gdnwvo"
+        ));
     }
 }
