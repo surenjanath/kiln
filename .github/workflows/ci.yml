@@ -70,8 +70,9 @@ jobs:
           set -euo pipefail
           mkdir -p .e2e-cache/bin .e2e-cache/models
           if [ ! -x .e2e-cache/bin/llama-server ]; then
-            ASSET_URL=$(gh api repos/ggml-org/llama.cpp/releases/latest \
-              --jq '.assets[] | select(.name | test("ubuntu-x64\\.tar\\.gz$|ubuntu-x64\\.zip$")) | .browser_download_url' | head -n 1)
+            ASSET_URL=$(gh api 'repos/ggml-org/llama.cpp/releases?per_page=10' \
+              --jq '[.[].assets[] | select(.name | test("bin-ubuntu-x64\\.tar\\.gz$|bin-ubuntu-x64\\.zip$")) | .browser_download_url][0]')
+            test -n "$ASSET_URL" && [ "$ASSET_URL" != "null" ]
             echo "Downloading llama.cpp asset: $ASSET_URL"
             curl -fL "$ASSET_URL" -o /tmp/llama-bin
             mkdir -p /tmp/llama-extract
