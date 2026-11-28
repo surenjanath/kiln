@@ -27,13 +27,14 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.10.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.11.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
     <nav class="tabs" role="tablist">
       <button class="tab" role="tab" aria-selected="true" data-tab="chat">💬 Chat</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="gems">✨ Gems</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="kb">📚 Knowledge</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="swarm">⚡ Swarm</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="arena">⚔️ Arena</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="dash">📊 Dashboard</button>
@@ -56,6 +57,8 @@
         <div class="row">
           <button class="btn fire" style="flex:1" id="btn-new-chat">+ New Chat</button>
           <button class="btn sm" id="btn-export-chat" title="Export conversation as Markdown">⬇ .md</button>
+          <input type="file" id="chat-import-input" accept=".json" hidden>
+          <button class="btn sm" id="btn-import-chat" title="Import or Export chats JSON">⇅</button>
         </div>
 
         <div class="side-sec-title">
@@ -89,6 +92,9 @@
           <button class="btn sm star-btn" id="btn-set-default-model" title="Set this model as your permanent default across Chat, Swarm, Gems &amp; kiln.toml">☆ Set Default</button>
           <button class="btn sm" id="btn-warm">Warm</button>
           <button class="btn sm danger" id="btn-unload">Unload</button>
+          <select class="input" id="chat-kb-select" aria-label="Knowledge Base RAG" style="max-width:170px;padding:4px 24px 4px 8px;font-size:12px" title="Ground this chat in a local BM25 Knowledge Base">
+            <option value="">📚 No KB</option>
+          </select>
           <button class="btn sm" id="btn-toggle-sys" title="Custom System Prompt for this chat">⚙️ System</button>
           <button class="btn sm" id="btn-toggle-canvas" title="Toggle Live Artifact &amp; Code Canvas" style="display:none">🎨 Canvas (<span id="art-count">0</span>)</button>
           <span class="model-meta" id="model-meta"></span>
@@ -124,6 +130,14 @@
             <div class="composer-opts">
               <div class="row wrap" style="gap:7px">
                 <label class="toggle"><input type="checkbox" id="opt-think"> Reasoning</label>
+                <label class="toggle" title="Search the live web (DuckDuckGo) and ground the model's answer with citations"><input type="checkbox" id="opt-web"> 🌐 Web</label>
+                <select class="input" id="opt-json-mode" aria-label="Structured Output" style="padding:2px 22px 2px 7px;font-size:11.5px;width:auto" title="Force guaranteed grammar-constrained JSON output via llama-server response_format">
+                  <option value="">{ } Text</option>
+                  <option value="json_object">{ } JSON Object</option>
+                  <option value="entities">{ } Entities Schema</option>
+                  <option value="actions">{ } Action Plan Schema</option>
+                  <option value="custom">{ } Custom Schema…</option>
+                </select>
                 <div class="row" style="gap:4px">
                   <button type="button" class="preset-pill" data-temp="0.1">Precise</button>
                   <button type="button" class="preset-pill active" data-temp="0.4">Balanced</button>
@@ -139,6 +153,13 @@
                 </div>
                 <span id="live-speed" style="font-family:var(--mono);font-size:11.5px;color:var(--fire-1)"></span>
               </div>
+            </div>
+            <div id="chat-json-bar" style="display:none;margin-top:6px;padding:8px 10px;border:1px solid var(--border-hi);border-radius:9px;background:var(--bg)">
+              <div class="row between" style="margin-bottom:4px">
+                <span style="font-size:11px;font-weight:600;color:var(--fire-1)">{ } Custom JSON Schema (GBNF Grammar-Constrained Output)</span>
+                <span style="font-size:11px;color:var(--text-muted)">Valid JSON Schema object</span>
+              </div>
+              <textarea class="input scroller" id="chat-json-schema" rows="3" style="width:100%;font-family:var(--mono);font-size:11.5px">{"type":"object","properties":{"summary":{"type":"string"},"points":{"type":"array","items":{"type":"string"}}},"required":["summary","points"]}</textarea>
             </div>
           </div>
         </div>
@@ -272,6 +293,8 @@
               <label class="toggle"><input type="checkbox" class="g-tool" value="datetime"> Live Date/Time</label>
               <label class="toggle"><input type="checkbox" class="g-tool" value="json_check"> JSON Validator</label>
               <label class="toggle"><input type="checkbox" class="g-tool" value="web_fetch"> 🌐 Web Fetch</label>
+              <label class="toggle"><input type="checkbox" class="g-tool" value="web_search"> 🔎 Web Search</label>
+              <label class="toggle"><input type="checkbox" class="g-tool" value="kb_search"> 📚 KB Search</label>
             </div>
           </div>
           <div class="field">
@@ -282,6 +305,11 @@
               <label class="toggle"><input type="checkbox" id="g-think"> Think</label>
             </div>
           </div>
+        </div>
+
+        <div class="field">
+          <label><span>Attached Local Knowledge Bases (Auto-RAG on Chat &amp; OpenAI API)</span><span style="font-size:11px;color:var(--text-muted)">Manage in 📚 Knowledge tab</span></label>
+          <div class="row wrap" id="g-kb-list" style="gap:8px;padding-top:4px"></div>
         </div>
 
         <div class="field">
@@ -305,6 +333,66 @@
           <button class="btn fire sm" id="btn-prev-send">Test</button>
         </div>
       </aside>
+    </div>
+  </section>
+
+  <!-- TAB: LOCAL KNOWLEDGE BASE (BM25 RAG STUDIO) -->
+  <section class="view" id="view-kb">
+    <div class="gems-layout" style="grid-template-columns:300px 1fr">
+      <aside class="gems-list-col">
+        <div class="field" style="gap:6px">
+          <label><span>Knowledge Collections</span><span id="kb-count" style="font-family:var(--mono);font-size:11px">0</span></label>
+          <input class="input" id="kb-new-name" placeholder="Collection name (e.g. Project Docs)">
+          <input class="input" id="kb-new-desc" placeholder="Short description (optional)">
+          <button class="btn fire" id="btn-kb-create">+ Create Collection</button>
+        </div>
+        <div class="gems-cards scroller" id="kb-col-list" style="margin-top:6px"></div>
+      </aside>
+
+      <div class="gems-editor-col scroller">
+        <div id="kb-detail-empty" style="margin:auto;text-align:center;color:var(--text-muted);max-width:440px;padding:40px 16px">
+          <div style="font-size:36px;margin-bottom:8px">📚</div>
+          <strong style="color:var(--text);font-size:16px">Local Knowledge Base &amp; Instant BM25 RAG</strong>
+          <p style="font-size:13px;line-height:1.6;margin-top:6px">Create a collection on the left, drop local markdown/code/text/JSON/CSV files or ingest live web URLs, and ground any Chat, Custom Gem, or MCP client with cited excerpts — 100% private and offline.</p>
+        </div>
+
+        <div id="kb-detail-main" style="display:none;flex-direction:column;gap:14px">
+          <div class="row between wrap">
+            <div>
+              <h2 style="margin:0;font-size:18px" id="kb-title">Collection</h2>
+              <div style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono);margin-top:2px" id="kb-meta"></div>
+            </div>
+            <div class="row">
+              <button class="btn fire sm" id="btn-kb-chat">💬 Chat with Collection</button>
+              <button class="btn sm danger" id="btn-kb-delete">Delete</button>
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px">
+            <h2 style="margin-bottom:10px">Ingest Local Files or Live Web Pages</h2>
+            <input type="file" id="kb-file-input" multiple accept=".txt,.md,.markdown,.json,.csv,.rs,.py,.js,.ts,.tsx,.jsx,.html,.css,.toml,.yaml,.yml,.sql,.sh,.go,.java,.c,.cpp,.h,.log" hidden>
+            <div class="dropzone" id="kb-dropzone" style="margin-bottom:10px">📎 Drop docs, code, markdown, CSV, or JSON files here — or click to upload &amp; auto-chunk</div>
+            <div class="row">
+              <input class="input" id="kb-url-input" style="flex:1" placeholder="https://docs.example.com/guide (fetches, strips HTML, chunks &amp; indexes)">
+              <button class="btn sm" id="btn-kb-add-url">🌐 Ingest URL</button>
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px">
+            <h2 style="margin-bottom:10px">Live BM25 Retrieval Tester</h2>
+            <div class="row" style="margin-bottom:10px">
+              <input class="input" id="kb-test-query" style="flex:1" placeholder="Test a retrieval query against this collection…">
+              <button class="btn fire sm" id="btn-kb-test">🔎 Search Chunks</button>
+            </div>
+            <div id="kb-test-results" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+
+          <div class="card" style="padding:14px">
+            <h2 style="margin-bottom:10px">Indexed Documents</h2>
+            <div id="kb-docs-list" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -626,8 +714,9 @@
         </div>
 
         <div class="card">
-          <h2>Drop-in AI Agent Endpoints (OpenAI · Ollama · Anthropic · Custom Gems)</h2>
+          <h2><span>Drop-in AI Agent &amp; MCP Endpoints (OpenAI · Ollama · Anthropic · MCP · Custom Gems)</span><button class="btn magic sm" id="btn-copy-mcp-cfg" title="Copy ready-to-paste MCP server JSON config for Claude Desktop, Cursor, Windsurf, or Antigravity">📋 Copy MCP Config</button></h2>
           <div class="row wrap" id="d-endpoints"></div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:8px">Native Streamable HTTP MCP server at <code style="font-family:var(--mono)">POST /mcp</code> exposes <code style="font-family:var(--mono)">kiln_chat</code>, <code style="font-family:var(--mono)">kiln_kb_search</code>, <code style="font-family:var(--mono)">kiln_web_search</code>, <code style="font-family:var(--mono)">kiln_web_fetch</code>, <code style="font-family:var(--mono)">kiln_sandbox_exec</code>, and live resources to any MCP client.</div>
         </div>
 
         <div class="card">
@@ -795,7 +884,11 @@
         <option value="">auto (off)</option><option value="off">off (fastest for agents)</option><option value="on">on</option><option value="auto">template default</option>
       </select>
     </div>
-    <div class="field"><label>Draft Model (optional name or path)</label><input class="input" id="t-draft" placeholder="e.g. qwen2.5:3b"></div>
+    <div class="field">
+      <label>Draft Model (Speculative Decoding 1.4–1.7× speedup)</label>
+      <select class="input" id="t-draft-select" style="font-family:var(--mono);margin-bottom:4px"></select>
+      <input class="input" id="t-draft" placeholder="or custom model name / .gguf path" style="font-size:11.5px;font-family:var(--mono)">
+    </div>
     <div class="field" style="grid-column:1 / -1"><label>Extra llama-server Flags (space-separated, optional)</label><input class="input" id="t-extra" style="font-family:var(--mono);font-size:12px" placeholder="e.g. -fa off"></div>
   </div>
   <div class="row between wrap">
@@ -823,6 +916,7 @@
 <script src="/assets/js/swarm_diagram.js"></script>
 <script src="/assets/js/swarm.js"></script>
 <script src="/assets/js/arena.js"></script>
+<script src="/assets/js/kb.js"></script>
 <script src="/assets/js/dashboard.js"></script>
 </body>
 </html>

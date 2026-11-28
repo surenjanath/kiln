@@ -17,6 +17,7 @@ const JS_GEMS: &str = include_str!("../web/js/gems.js");
 const JS_SWARM_DIAGRAM: &str = include_str!("../web/js/swarm_diagram.js");
 const JS_SWARM: &str = include_str!("../web/js/swarm.js");
 const JS_ARENA: &str = include_str!("../web/js/arena.js");
+const JS_KB: &str = include_str!("../web/js/kb.js");
 const JS_DASHBOARD: &str = include_str!("../web/js/dashboard.js");
 const FIRE_SVG: &str = include_str!("fire.svg");
 
@@ -69,6 +70,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/assets/js/arena.js",
             get(|| async { static_resp("application/javascript; charset=utf-8", JS_ARENA) }),
+        )
+        .route(
+            "/assets/js/kb.js",
+            get(|| async { static_resp("application/javascript; charset=utf-8", JS_KB) }),
         )
         .route(
             "/assets/js/dashboard.js",

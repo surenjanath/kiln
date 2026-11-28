@@ -62,6 +62,37 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                     }
                 }
             })),
+            "web_search" => out.push(json!({
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "description": "Search the live web (DuckDuckGo) and return top titles, URLs, and snippets.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string", "description": "Search query string" },
+                            "limit": { "type": "integer", "description": "Max results (1-8, default 5)" }
+                        },
+                        "required": ["query"]
+                    }
+                }
+            })),
+            "kb_search" => out.push(json!({
+                "type": "function",
+                "function": {
+                    "name": "kb_search",
+                    "description": "Search Kiln's local Knowledge Base collections using BM25 retrieval.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string", "description": "Search query" },
+                            "collection": { "type": "string", "description": "Optional collection ID (omit to search all collections)" },
+                            "top_k": { "type": "integer", "description": "Max excerpts to return (default 4)" }
+                        },
+                        "required": ["query"]
+                    }
+                }
+            })),
             _ => {}
         }
     }
@@ -291,6 +322,116 @@ pub fn html_to_text(raw: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct WebSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parse DuckDuckGo HTML search results (`https://html.duckduckgo.com/html/?q=...`) in pure Rust.
+pub fn parse_ddg_html(html: &str, limit: usize) -> Vec<WebSearchResult> {
+    let limit = limit.clamp(1, 10);
+    let mut results = Vec::new();
+    let mut rest = html;
+    let marker = "class=\"result__a\"";
+    while results.len() < limit {
+        let Some(pos) = rest.find(marker) else {
+            break;
+        };
+        // Find opening <a ...> around result__a
+        let prefix = &rest[..pos];
+        let a_start = prefix.rfind("<a ").unwrap_or(pos);
+        let after_a = &rest[a_start..];
+        let Some(tag_end) = after_a.find('>') else {
+            break;
+        };
+        let open_tag = &after_a[..tag_end];
+        let after_tag = &after_a[tag_end + 1..];
+        let Some(a_close) = after_tag.find("</a>") else {
+            break;
+        };
+        let raw_title = &after_tag[..a_close];
+        let title = decode_html_entities(&html_to_text(raw_title, 200));
+
+        // Extract href="..."
+        let mut url = String::new();
+        if let Some(hp) = open_tag.find("href=\"") {
+            let hrest = &open_tag[hp + 6..];
+            if let Some(hend) = hrest.find('"') {
+                let raw_href = decode_html_entities(&hrest[..hend]);
+                if let Some(uddg) = raw_href.find("uddg=") {
+                    let tail = &raw_href[uddg + 5..];
+                    let end = tail.find('&').unwrap_or(tail.len());
+                    url = percent_decode(&tail[..end]);
+                } else if raw_href.starts_with("//") {
+                    url = format!("https:{raw_href}");
+                } else {
+                    url = raw_href;
+                }
+            }
+        }
+
+        // Look ahead for result__snippet before the next result__a
+        let tail = &after_tag[a_close + 4..];
+        let window_end = tail.find(marker).unwrap_or(tail.len());
+        let window = &tail[..window_end];
+        let mut snippet = String::new();
+        if let Some(sp) = window.find("result__snippet") {
+            let srest = &window[sp..];
+            if let Some(gt) = srest.find('>') {
+                let inner = &srest[gt + 1..];
+                let send = inner
+                    .find("</a>")
+                    .or_else(|| inner.find("</div>"))
+                    .or_else(|| inner.find("</span>"))
+                    .unwrap_or(inner.len().min(500));
+                snippet = decode_html_entities(&html_to_text(&inner[..send], 360));
+            }
+        }
+
+        if !title.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
+            results.push(WebSearchResult {
+                title,
+                url,
+                snippet,
+            });
+        }
+        rest = tail;
+    }
+    results
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +453,12 @@ mod tests {
             200,
         );
         assert_eq!(txt, "Hello Kiln!");
+
+        let sample_ddg = r#"<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fkiln&amp;rut=1">Kiln <b>Local</b> Server</a><a class="result__snippet">Fast Rust local LLM server &amp; studio.</a></div>"#;
+        let parsed = parse_ddg_html(sample_ddg, 5);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Kiln Local Server");
+        assert_eq!(parsed[0].url, "https://example.com/kiln");
+        assert_eq!(parsed[0].snippet, "Fast Rust local LLM server & studio.");
     }
 }

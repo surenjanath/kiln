@@ -9,6 +9,8 @@ const BUILTIN_TOOL_DEFS = {
   datetime: { type: 'function', function: { name: 'datetime', description: 'Return the current UTC timestamp and local date/time.', parameters: { type: 'object', properties: {} } } },
   json_check: { type: 'function', function: { name: 'json_check', description: 'Validate and pretty-format a JSON string.', parameters: { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] } } },
   web_fetch: { type: 'function', function: { name: 'web_fetch', description: 'Fetch readable text from an http:// or https:// URL or JSON API.', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
+  web_search: { type: 'function', function: { name: 'web_search', description: 'Search the live web (DuckDuckGo) and return top titles, URLs, and snippets.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } }, required: ['query'] } } },
+  kb_search: { type: 'function', function: { name: 'kb_search', description: 'Search local Kiln Knowledge Base collections using BM25 retrieval.', parameters: { type: 'object', properties: { query: { type: 'string' }, collection: { type: 'string' }, top_k: { type: 'integer' } }, required: ['query'] } } },
 };
 const GEM_EMOJIS = ['🔥', '⚡', '🔬', '✍️', '📊', '💡', '🎓', '🛡️', '🚀', '🧠', '🎨', '🛠️', '🌐', '📈', '🤖'];
 
@@ -16,6 +18,7 @@ let chats = JSON.parse(localStorage.getItem('kiln_studio_chats_v2') || '[]');
 let activeChatId = chats[0]?.id || null;
 let allModels = [];
 let allAgents = [];
+let allKbCollections = [];
 let editingGem = null;
 let previewMsgs = [];
 let pendingAttachments = [];
@@ -172,7 +175,8 @@ function switchTab(name) {
   const el = $('#view-' + name);
   if (el) el.classList.add('active');
   if (name === 'dash') { refreshDashboard(); refreshDoctor(); if (typeof refreshHfPulls === 'function') refreshHfPulls(); }
-  if (name === 'gems') renderGemsGallery();
+  if (name === 'gems') { renderGemsGallery(); if (typeof renderGemKbCheckboxes === 'function') renderGemKbCheckboxes(); }
+  if (name === 'kb') { if (typeof loadKbCollections === 'function') loadKbCollections(); }
   if (name === 'swarm') { renderSwarmDiagram(); if (typeof refreshSandboxHistory === 'function') refreshSandboxHistory(); }
   if (name === 'about') refreshAbout();
 }
@@ -481,7 +485,7 @@ function appendInlineSafe(parent, text) {
 }
 
 // Core streaming helper (throttled ~90ms for 60fps UI; tracks tool-call streaming too!)
-async function streamCompletion({ model, messages, tools, temperature, max_tokens, think, signal, onUpdate }) {
+async function streamCompletion({ model, messages, tools, temperature, max_tokens, think, responseFormat, signal, onUpdate }) {
   const t0 = performance.now();
   let ttft = null, chunks = 0, content = '', thinking = '', timings = null, lastEmit = 0;
   let toolCallsMap = {};
@@ -489,6 +493,7 @@ async function streamCompletion({ model, messages, tools, temperature, max_token
   const body = { model, messages, stream: true, stream_options: { include_usage: true }, temperature, think };
   if (max_tokens && Number(max_tokens) > 0) body.max_tokens = Number(max_tokens);
   if (tools?.length) body.tools = tools;
+  if (responseFormat) body.response_format = responseFormat;
 
   const resp = await fetch(originUrl + '/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal, body: JSON.stringify(body)
@@ -572,6 +577,7 @@ function renderCmdK(q) {
     { label: '☰ Toggle Chat Sidebar (⌘B)', sub: 'Focus mode vs conversation sidebar', run: () => { switchTab('chat'); $('#btn-toggle-sidebar')?.click(); } },
     { label: '🎨 Appearance & 8 Color Themes', sub: 'Switch between dark & light themes', run: () => { renderThemeGrid(); applyPreferences(); $('#dlg-theme').showModal(); } },
     { label: 'Tab: ✨ Gems / Custom Agents Studio', sub: 'Generate, customize & test agents', run: () => switchTab('gems') },
+    { label: 'Tab: 📚 Knowledge Base (Local RAG)', sub: 'Index docs & URLs with BM25 retrieval', run: () => switchTab('kb') },
     { label: 'Tab: ⚡ Sandboxed Swarm & Live Diagram', sub: '1 Orchestrator → 1–4 code-executing workers', run: () => switchTab('swarm') },
     { label: 'Tab: ⚔️ Arena Side-by-Side Compare', sub: 'Compare 2 models or Gems', run: () => switchTab('arena') },
     { label: 'Tab: 📊 Dashboard, Doctor & Auto-Bench', sub: 'Metrics, auto-detect & model tuning', run: () => switchTab('dash') },

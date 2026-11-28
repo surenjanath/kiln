@@ -62,6 +62,27 @@ function updateAiGemModeLabels() {
   $('#btn-gem-generate').textContent = isNew ? '✨ Generate Gem' : '✨ Update Gem with AI';
 }
 
+function renderGemKbCheckboxes() {
+  const wrap = $('#g-kb-list');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (!allKbCollections.length) {
+    const sp = document.createElement('span');
+    sp.style.cssText = 'font-size:12px;color:var(--text-muted)';
+    sp.textContent = 'No Knowledge Bases created yet — create one in the 📚 Knowledge tab.';
+    wrap.appendChild(sp);
+    return;
+  }
+  const selected = new Set(editingGem?.kb_collections || []);
+  for (const col of allKbCollections) {
+    const lbl = document.createElement('label'); lbl.className = 'toggle';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'g-kb-cb'; cb.value = col.id;
+    cb.checked = selected.has(col.id);
+    lbl.append(cb, document.createTextNode(` 📚 ${col.name} (${col.doc_count})`));
+    wrap.appendChild(lbl);
+  }
+}
+
 function selectGemForEdit(g) {
   editingGem = JSON.parse(JSON.stringify(g));
   $('#gem-editor-heading').textContent = g.id ? `Edit Gem — ${g.name}` : 'Create New Gem';
@@ -79,6 +100,7 @@ function selectGemForEdit(g) {
   document.querySelectorAll('.g-tool').forEach(cb => cb.checked = (g.tools || []).includes(cb.value));
   renderEmojiRow(g.avatar || '🔥');
   renderKnowledgeDocs();
+  renderGemKbCheckboxes();
   renderGemsGallery();
   updateAiGemModeLabels();
   $('#g-gen-status').style.display = 'none';
@@ -89,7 +111,7 @@ function createNewGemDraft() {
   selectGemForEdit({
     id: '', name: '', avatar: '🚀', color: '#ff6b2b', tagline: '', category: 'Custom',
     model: $('#model-select').value || 'ornith:35b', instructions: '',
-    temperature: 0.3, max_tokens: 0, think: false, tools: ['calculator'], knowledge: [], starters: [], builtin: false
+    temperature: 0.3, max_tokens: 0, think: false, tools: ['calculator'], knowledge: [], kb_collections: [], starters: [], builtin: false
   });
   $('#g-gen-prompt').focus();
 }
@@ -110,6 +132,7 @@ function collectGemFromForm() {
     think: $('#g-think').checked,
     tools: [...document.querySelectorAll('.g-tool:checked')].map(x => x.value),
     knowledge: editingGem?.knowledge || [],
+    kb_collections: [...document.querySelectorAll('.g-kb-cb:checked')].map(x => x.value),
     starters: $('#g-starters').value.split('\n').map(s => s.trim()).filter(Boolean),
     builtin: Boolean(editingGem?.builtin),
     updated_at: Math.floor(Date.now() / 1000)

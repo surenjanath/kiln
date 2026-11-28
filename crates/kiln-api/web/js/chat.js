@@ -43,6 +43,8 @@ function syncSystemPromptUI() {
   if (inp) inp.value = c.systemPrompt || '';
   const btn = $('#btn-toggle-sys');
   if (btn) btn.classList.toggle('active', Boolean((c.systemPrompt || '').trim()));
+  const kbSel = $('#chat-kb-select');
+  if (kbSel) kbSel.value = c.kbId || '';
 }
 $('#btn-toggle-sys').onclick = () => {
   const bar = $('#chat-sys-bar');
@@ -564,6 +566,28 @@ function buildMsgEl(m, idx) {
     renderMarkdownSafe(cd, m.content || '');
     bubble.appendChild(cd);
 
+    if (m.kbHits?.length || m.webSources?.length) {
+      const srcWrap = document.createElement('div');
+      srcWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:7px;border-top:1px dashed var(--border)';
+      for (const h of (m.kbHits || [])) {
+        const chip = document.createElement('span');
+        chip.className = 'hud-chip hit';
+        chip.title = (h.text || '').slice(0, 260);
+        chip.textContent = `📚 ${h.doc_name}#${(h.chunk_index || 0) + 1} (${(h.score || 0).toFixed(1)})`;
+        srcWrap.appendChild(chip);
+      }
+      for (const w of (m.webSources || [])) {
+        const a = document.createElement('a');
+        a.className = 'hud-chip fast';
+        a.href = w.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.style.textDecoration = 'none';
+        a.title = w.snippet || w.url;
+        a.textContent = `🌐 ${(w.title || w.url).slice(0, 42)}`;
+        srcWrap.appendChild(a);
+      }
+      bubble.appendChild(srcWrap);
+    }
+
     if (m.hud) {
       const hud = document.createElement('div'); hud.className = 'msg-hud';
       const chips = [
@@ -619,7 +643,7 @@ $('#btn-scroll-bottom').onclick = () => {
   box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
 };
 
-// Sampling quick-presets in Chat composer
+// Sampling quick-presets, Structured JSON Mode & Knowledge Base binding in Chat
 document.querySelectorAll('.preset-pill').forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll('.preset-pill').forEach(x => x.classList.remove('active'));
@@ -627,6 +651,79 @@ document.querySelectorAll('.preset-pill').forEach(btn => {
     $('#opt-temp').value = btn.dataset.temp;
   };
 });
+$('#chat-kb-select')?.addEventListener('change', (e) => {
+  const c = currentChat();
+  c.kbId = e.target.value || '';
+  saveChats();
+  if (c.kbId) showToast('Knowledge Base attached to this chat', 'ok');
+});
+$('#opt-json-mode')?.addEventListener('change', (e) => {
+  const bar = $('#chat-json-bar');
+  if (bar) bar.style.display = e.target.value === 'custom' ? 'block' : 'none';
+});
+function buildStructuredResponseFormat() {
+  const mode = $('#opt-json-mode')?.value || '';
+  if (!mode) return null;
+  if (mode === 'json_object') return { type: 'json_object' };
+  if (mode === 'entities') {
+    return {
+      type: 'json_schema',
+      json_schema: {
+        name: 'entities_extraction',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            entities: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { name: { type: 'string' }, type: { type: 'string' }, detail: { type: 'string' } },
+                required: ['name', 'type'],
+              },
+            },
+          },
+          required: ['summary', 'entities'],
+        },
+      },
+    };
+  }
+  if (mode === 'actions') {
+    return {
+      type: 'json_schema',
+      json_schema: {
+        name: 'action_plan',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: {
+            goal: { type: 'string' },
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { step: { type: 'integer' }, action: { type: 'string' }, priority: { type: 'string' } },
+                required: ['step', 'action'],
+              },
+            },
+          },
+          required: ['goal', 'steps'],
+        },
+      },
+    };
+  }
+  if (mode === 'custom') {
+    try {
+      const schema = JSON.parse($('#chat-json-schema')?.value || '{}');
+      return { type: 'json_schema', json_schema: { name: 'custom_output', strict: true, schema } };
+    } catch {
+      showToast('Invalid custom JSON schema — using json_object fallback', 'err');
+      return { type: 'json_object' };
+    }
+  }
+  return null;
+}
 
 async function sendMessage(overrideText) {
   const input = $('#prompt-input');
@@ -679,7 +776,7 @@ async function sendMessage(overrideText) {
     chat.messages.push({ role: 'user', content: displayContent.trim(), apiContent: apiUserContent });
   }
 
-  const assistantMsg = { role: 'assistant', model, sender: gem ? `${gem.avatar} ${gem.name}` : model, content: '', thinking: '', toolRuns: [], hud: null };
+  const assistantMsg = { role: 'assistant', model, sender: gem ? `${gem.avatar} ${gem.name}` : model, content: '', thinking: '', toolRuns: [], kbHits: [], webSources: [], hud: null };
   chat.messages.push(assistantMsg);
   saveChats(); renderChatList(); renderMessages();
 
@@ -702,6 +799,44 @@ async function sendMessage(overrideText) {
     if (sys) sysParts.push(sys);
   }
   if ((chat.systemPrompt || '').trim()) sysParts.push(chat.systemPrompt.trim());
+
+  // Local Knowledge Base BM25 RAG retrieval (from Chat selector or Gem's attached collections)
+  const kbCols = [];
+  const chatKb = $('#chat-kb-select')?.value || chat.kbId || '';
+  if (chatKb && chatKb !== '__all__') kbCols.push(chatKb);
+  if (gem?.kb_collections?.length) {
+    for (const cid of gem.kb_collections) if (!kbCols.includes(cid)) kbCols.push(cid);
+  }
+  const useKb = chatKb === '__all__' || kbCols.length > 0;
+  if (useKb && text) {
+    try {
+      $('#live-speed').textContent = '📚 Searching KB…';
+      const kr = await fetch(originUrl + '/kiln/kb/query', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: abortCtrl.signal,
+        body: JSON.stringify({ query: text, collections: chatKb === '__all__' ? [] : kbCols, top_k: 5 }),
+      }).then(r => r.json());
+      if (kr.hits?.length) {
+        assistantMsg.kbHits = kr.hits;
+        if (kr.context) sysParts.push(kr.context);
+      }
+    } catch {}
+  }
+
+  // Optional 1-click Live Web Search Grounding (DuckDuckGo)
+  if ($('#opt-web')?.checked && text) {
+    try {
+      $('#live-speed').textContent = '🌐 Searching web…';
+      const wr = await fetch(originUrl + '/kiln/web/search', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: abortCtrl.signal,
+        body: JSON.stringify({ query: text, limit: 5 }),
+      }).then(r => r.json());
+      if (wr.results?.length) {
+        assistantMsg.webSources = wr.results;
+        if (wr.context) sysParts.push(wr.context);
+      }
+    } catch {}
+  }
+
   if (sysParts.length) apiMsgs.push({ role: 'system', content: sysParts.join('\n\n') });
 
   for (const m of chat.messages.slice(0, -1)) {
@@ -713,6 +848,7 @@ async function sendMessage(overrideText) {
   const rawMax = parseInt($('#opt-max').value || '0', 10);
   const max_tokens = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 0;
   const think = $('#opt-think').checked;
+  const responseFormat = buildStructuredResponseFormat();
 
   try {
     let turn = 0;
@@ -720,7 +856,7 @@ async function sendMessage(overrideText) {
     while (turn < 3) {
       turn++;
       const res = await streamCompletion({
-        model, messages: apiMsgs, tools: enabledTools, temperature, max_tokens, think, signal: abortCtrl.signal,
+        model, messages: apiMsgs, tools: enabledTools, temperature, max_tokens, think, responseFormat, signal: abortCtrl.signal,
         onUpdate: ({ content, thinking, liveTps }) => {
           assistantMsg.content = content; assistantMsg.thinking = thinking;
           const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 110;
@@ -824,6 +960,34 @@ $('#btn-export-chat').onclick = () => {
   const blob = new Blob([md], { type: 'text/markdown' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'kiln-chat.md'; a.click();
   showToast('Exported kiln-chat.md', 'ok');
+};
+$('#btn-import-chat').onclick = (e) => {
+  if (e.shiftKey) {
+    const blob = new Blob([JSON.stringify({ chats }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'kiln-chats-backup.json'; a.click();
+    showToast(`Exported ${chats.length} chat(s) to kiln-chats-backup.json`, 'ok');
+  } else {
+    $('#chat-import-input').click();
+  }
+};
+$('#chat-import-input').onchange = async (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const arr = Array.isArray(data) ? data : Array.isArray(data.chats) ? data.chats : [];
+    if (!arr.length) { showToast('No chats found in JSON file', 'err'); return; }
+    const existing = new Set(chats.map(c => c.id));
+    let added = 0;
+    for (const c of arr) {
+      if (c && c.id && Array.isArray(c.messages) && !existing.has(c.id)) {
+        chats.unshift(c); existing.add(c.id); added++;
+      }
+    }
+    saveChats(); renderChatList(); renderMessages();
+    showToast(`Imported ${added} conversation(s)`, 'ok');
+  } catch (err) { showToast('Import error: ' + err.message, 'err'); }
 };
 
 // Attachments: File Picker + Drag-and-Drop + Clipboard Image Paste

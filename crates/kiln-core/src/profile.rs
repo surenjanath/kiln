@@ -219,7 +219,7 @@ pub fn args(
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     let path = model.path.as_ref().expect("servable model has a path");
     push(&["-m", &path.to_string_lossy(), "--alias", alias]);
-    // Fast load + full GPU offload + Flash Attention + zero-copy mmap + high scheduling priority
+    // Fast load + full GPU offload + Flash Attention + zero-copy mmap + high decode & batch priority
     push(&[
         "-ngl",
         "99",
@@ -231,6 +231,8 @@ pub fn args(
         "--load-mode",
         "mmap",
         "--prio",
+        "2",
+        "--prio-batch",
         "2",
     ]);
     push(&["--no-webui", "--metrics", "--offline"]);
@@ -292,7 +294,7 @@ pub fn args(
         push(&["-ctk", &p.kv_type, "-ctv", &p.kv_type]);
     }
     if let Some(mm) = &model.projector {
-        push(&["--mmproj", &mm.to_string_lossy()]);
+        push(&["--mmproj", &mm.to_string_lossy(), "--mmproj-offload"]);
     }
     a.extend(ov.extra_args.iter().cloned());
     a

@@ -249,12 +249,31 @@ function renderDashboard(st, reqs, cache) {
   }
 
   const ep = $('#d-endpoints'); ep.replaceChildren();
-  [['OpenAI', `${originUrl}/v1`], ['Ollama', originUrl], ['Anthropic', `${originUrl}/v1/messages`], ['Gem API', 'model: "gem:coding-partner"']].forEach(([lbl, url]) => {
+  [
+    ['OpenAI', `${originUrl}/v1`],
+    ['Ollama', originUrl],
+    ['Anthropic', `${originUrl}/v1/messages`],
+    ['MCP Server', `${originUrl}/mcp`],
+    ['Gem API', 'model: "gem:coding-partner"'],
+  ].forEach(([lbl, url]) => {
     const b = document.createElement('button'); b.className = 'btn sm'; b.style.fontFamily = 'var(--mono)'; b.textContent = `${lbl}: ${url}`;
     b.onclick = () => { navigator.clipboard.writeText(url); b.textContent = 'Copied!'; setTimeout(() => b.textContent = `${lbl}: ${url}`, 1100); };
     ep.appendChild(b);
   });
 }
+
+$('#btn-copy-mcp-cfg')?.addEventListener('click', () => {
+  const cfg = JSON.stringify({
+    mcpServers: {
+      kiln: {
+        url: `${originUrl}/mcp`,
+        transport: 'streamable-http',
+      },
+    },
+  }, null, 2);
+  navigator.clipboard.writeText(cfg);
+  showToast('Copied MCP Server config JSON to clipboard!', 'ok');
+});
 
 // Per-Model Tuner & Live Auto-Benchmark
 async function openModelTuner(name) {
@@ -271,11 +290,41 @@ async function openModelTuner(name) {
   $('#t-rea').value = ov.reasoning ?? '';
   $('#t-draft').value = ov.draft_model ?? '';
   $('#t-extra').value = (ov.extra_args || []).join(' ');
+
+  // Populate smart Draft Model selector with smaller installed models (highlighting same-family pairs!)
+  const dSel = $('#t-draft-select');
+  if (dSel) {
+    const target = allModels.find(m => m.name === name);
+    const targetArch = (target?.arch || '').toLowerCase();
+    const targetSize = target?.size || Infinity;
+    const candidates = allModels
+      .filter(m => m.servable && m.name !== name && m.size < targetSize * 0.6)
+      .sort((a, b) => {
+        const aSame = targetArch && (a.arch || '').toLowerCase() === targetArch ? 0 : 1;
+        const bSame = targetArch && (b.arch || '').toLowerCase() === targetArch ? 0 : 1;
+        return aSame - bSame || a.size - b.size;
+      });
+    dSel.replaceChildren();
+    dSel.add(new Option('None (no external draft model)', '', false, !ov.draft_model));
+    for (const c of candidates) {
+      const sameFam = targetArch && (c.arch || '').toLowerCase() === targetArch;
+      const lbl = `${sameFam ? '⭐ Same-family · ' : ''}${c.name} (${(c.size / 1e9).toFixed(1)} GB)`;
+      dSel.add(new Option(lbl, c.name, false, ov.draft_model === c.name));
+    }
+  }
   $('#dlg-tune').showModal();
 }
+$('#t-draft-select')?.addEventListener('change', (e) => {
+  const v = e.target.value;
+  $('#t-draft').value = v;
+  if (v && (!$('#t-spec').value || $('#t-spec').value === 'none')) {
+    $('#t-spec').value = 'draft-simple';
+  }
+});
 $('#btn-tune-auto').onclick = () => {
   $('#t-parallel').value = ''; $('#t-ctx').value = ''; $('#t-kv').value = '';
   $('#t-spec').value = ''; $('#t-rea').value = ''; $('#t-draft').value = ''; $('#t-extra').value = '';
+  if ($('#t-draft-select')) $('#t-draft-select').value = '';
 };
 $('#btn-tune-bench').onclick = async () => {
   if (!tuningModel) return;
@@ -671,7 +720,7 @@ $('#btn-ab-copy').onclick = () => {
 // Boot
 renderChatList();
 renderMessages();
-Promise.all([loadModels(), loadAgents(), syncChatsFromServer()]).then(() => {
+Promise.all([loadModels(), loadAgents(), syncChatsFromServer(), loadKbCollections()]).then(() => {
   updateActiveGemBanner(); refreshStatus(); checkUpdates(false); refreshDoctor();
 });
 setInterval(refreshStatus, 2500);

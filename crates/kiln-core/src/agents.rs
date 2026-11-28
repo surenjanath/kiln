@@ -51,6 +51,9 @@ pub struct Agent {
     /// Attached reference files / knowledge docs grounded into the Gem's system context.
     #[serde(default)]
     pub knowledge: Vec<KnowledgeDoc>,
+    /// Attached local Knowledge Base (RAG) collection IDs retrieved dynamically per turn.
+    #[serde(default)]
+    pub kb_collections: Vec<String>,
     /// Clickable conversation starter prompts shown on a fresh chat with this Gem.
     #[serde(default)]
     pub starters: Vec<String>,
@@ -142,6 +145,7 @@ pub fn default_gems() -> Vec<Agent> {
             think: false,
             tools: vec!["calculator".into(), "datetime".into(), "json_check".into()],
             knowledge: vec![],
+            kb_collections: vec![],
             starters: vec![
                 "Build a lock-free ring buffer in Rust with unit tests".into(),
                 "Refactor this async Python script to run 4x faster".into(),
@@ -164,6 +168,7 @@ pub fn default_gems() -> Vec<Agent> {
             think: true,
             tools: vec!["calculator".into(), "datetime".into()],
             knowledge: vec![],
+            kb_collections: vec![],
             starters: vec![
                 "Compare quantized KV caches (q8_0 vs q4_0) on Apple Silicon".into(),
                 "Break down the pros and cons of MoE vs dense local LLMs".into(),
@@ -186,6 +191,7 @@ pub fn default_gems() -> Vec<Agent> {
             think: false,
             tools: vec![],
             knowledge: vec![],
+            kb_collections: vec![],
             starters: vec![
                 "Tighten this product launch announcement to be punchier".into(),
                 "Rewrite this technical email for an executive audience".into(),
@@ -208,6 +214,7 @@ pub fn default_gems() -> Vec<Agent> {
             think: false,
             tools: vec!["calculator".into(), "json_check".into()],
             knowledge: vec![],
+            kb_collections: vec![],
             starters: vec![
                 "Write a cohort retention SQL query with rolling 30-day windows".into(),
                 "Analyze this CSV snippet and flag anomalies".into(),
@@ -230,6 +237,7 @@ pub fn default_gems() -> Vec<Agent> {
             think: false,
             tools: vec![],
             knowledge: vec![],
+            kb_collections: vec![],
             starters: vec![
                 "Give me 10 killer features for a local AI desktop app".into(),
                 "Brainstorm viral demo ideas for an open-source Rust tool".into(),
@@ -252,6 +260,7 @@ pub fn default_gems() -> Vec<Agent> {
             think: false,
             tools: vec!["calculator".into()],
             knowledge: vec![],
+            kb_collections: vec![],
             starters: vec![
                 "Teach me Rust ownership & lifetimes with a visual mental model".into(),
                 "Explain Flash Attention and KV caching like I know basic Python".into(),
@@ -375,6 +384,7 @@ mod tests {
                 content: "Use Arc".into(),
                 bytes: 0,
             }],
+            kb_collections: vec![],
             starters: vec!["Explain Pin".into()],
             builtin: false,
             updated_at: 0,

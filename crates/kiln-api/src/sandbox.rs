@@ -30,6 +30,13 @@ fn sandboxes_base(state: &AppState) -> PathBuf {
     state.sup.cache_dir().join("sandboxes")
 }
 
+pub fn ensure_temp_sandbox(state: &AppState, id: &str) -> Result<PathBuf, String> {
+    validate_sandbox_id(id)?;
+    let dir = sandboxes_base(state).join(id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create sandbox dir: {e}"))?;
+    Ok(dir)
+}
+
 fn sandbox_env_dir(state: &AppState, id: &str) -> PathBuf {
     state.sup.cache_dir().join("sandboxes_env").join(id)
 }

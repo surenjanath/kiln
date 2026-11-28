@@ -10,7 +10,9 @@ pub mod anthropic;
 pub mod bench_tune;
 pub mod doctor;
 pub mod hf_pull;
+pub mod mcp;
 pub mod ollama;
+pub mod rag_api;
 pub mod sandbox;
 pub mod think;
 pub mod version;
@@ -26,7 +28,7 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use kiln_core::config::home_dir;
 use kiln_core::{
-    gguf, prefetch, slot_cache, Agent, AgentStore, Model, Registry, Roots, Supervisor,
+    gguf, prefetch, slot_cache, Agent, AgentStore, KbStore, Model, Registry, Roots, Supervisor,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -57,6 +59,7 @@ pub struct AppState {
     pub roots: Roots,
     pub registry: RwLock<Registry>,
     pub agents: AgentStore,
+    pub kb: KbStore,
     pub pulls: hf_pull::PullManager,
     pub client: reqwest::Client,
     pub update_cache: version::UpdateCache,
@@ -68,6 +71,7 @@ impl AppState {
     pub fn new(sup: Arc<Supervisor>, roots: Roots) -> Arc<AppState> {
         let registry = Registry::scan(&roots);
         let agents = AgentStore::new(AgentStore::default_path(&home_dir()));
+        let kb = KbStore::new(KbStore::default_dir(&home_dir()));
         let client = reqwest::Client::builder()
             .no_proxy() // backends are on localhost; never route through HTTP(S)_PROXY
             .connect_timeout(Duration::from_secs(5))
@@ -80,6 +84,7 @@ impl AppState {
             roots,
             registry: RwLock::new(registry),
             agents,
+            kb,
             pulls: hf_pull::PullManager::default(),
             client,
             update_cache: version::UpdateCache::default(),
@@ -112,6 +117,11 @@ impl AppState {
     pub async fn resolve_model_for_agent(&self, agent: &Agent) -> Option<Model> {
         if !agent.model.trim().is_empty() {
             if let Some(m) = self.resolve(&agent.model).await.filter(|m| m.servable()) {
+                return Some(m);
+            }
+        }
+        if let Some(def) = self.sup.config_snapshot().server.default_model {
+            if let Some(m) = self.resolve(&def).await.filter(|m| m.servable()) {
                 return Some(m);
             }
         }
@@ -175,7 +185,7 @@ async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .header(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                "GET, POST, DELETE, OPTIONS",
+                "GET, POST, PUT, PATCH, DELETE, OPTIONS",
             )
             .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
             .body(Body::empty())
@@ -189,7 +199,7 @@ async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
@@ -307,6 +317,25 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/kiln/hf/pulls/{id}",
             axum::routing::delete(hf_pull::cancel_pull),
         )
+        // Native Model Context Protocol (MCP) Streamable HTTP Server
+        .route("/mcp", post(mcp::handle_mcp))
+        // Local Knowledge Base (BM25 RAG) & Live Web Search Grounding
+        .route(
+            "/kiln/kb",
+            get(rag_api::list_collections).post(rag_api::create_collection),
+        )
+        .route("/kiln/kb/query", post(rag_api::query_kb))
+        .route(
+            "/kiln/kb/{id}",
+            get(rag_api::get_collection).delete(rag_api::delete_collection),
+        )
+        .route("/kiln/kb/{id}/docs", post(rag_api::add_doc))
+        .route(
+            "/kiln/kb/{id}/docs/{doc_id}",
+            axum::routing::delete(rag_api::delete_doc),
+        )
+        .route("/kiln/kb/{id}/url", post(rag_api::ingest_url))
+        .route("/kiln/web/search", post(rag_api::web_search_endpoint))
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
@@ -423,6 +452,7 @@ async fn proxy(
     };
     if let Some(agent) = &resolved_agent {
         agents_api::apply_agent_to_openai_req(&mut req, agent, &model.name);
+        agents_api::inject_kb_context_for_agent(&st.kb, &mut req, agent);
     }
     let stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let lease = match st.sup.acquire(&model).await {

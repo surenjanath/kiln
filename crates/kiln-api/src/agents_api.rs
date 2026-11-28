@@ -374,40 +374,41 @@ pub async fn run_tool(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -
     let args = req.get("arguments").cloned().unwrap_or_else(|| json!({}));
     if name == "web_fetch" {
         let url = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Json(json!({
-                "name": name,
-                "output": "web_fetch error: URL must start with http:// or https://",
-            }))
-            .into_response();
-        }
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .user_agent(format!("kiln/{}", crate::VERSION))
-            .build()
-            .unwrap_or_else(|_| st.client.clone());
-        let output = match client.get(url).send().await {
-            Ok(resp) => {
-                let status = resp.status();
-                let ct = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_lowercase();
-                match resp.text().await {
-                    Ok(body) => {
-                        let cleaned = if ct.contains("html") || body.trim_start().starts_with('<') {
-                            tools::html_to_text(&body, 10000)
-                        } else {
-                            body.chars().take(10000).collect()
-                        };
-                        format!("HTTP {status} ({url}):\n{cleaned}")
-                    }
-                    Err(e) => format!("HTTP {status} read error: {e}"),
-                }
-            }
-            Err(e) => format!("web_fetch failed: {e}"),
+        let output = match crate::rag_api::fetch_url_text(url, 10_000).await {
+            Ok((status, cleaned)) => format!("HTTP {status} ({url}):\n{cleaned}"),
+            Err(e) => format!("web_fetch error: {e}"),
+        };
+        return Json(json!({ "name": name, "output": output })).into_response();
+    }
+    if name == "web_search" {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
+        let output = match crate::rag_api::perform_web_search(query, limit).await {
+            Ok(results) if results.is_empty() => "No web search results found.".into(),
+            Ok(results) => results
+                .iter()
+                .enumerate()
+                .map(|(i, r)| format!("{}. {} ({})\n   {}", i + 1, r.title, r.url, r.snippet))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            Err(e) => format!("web_search error: {e}"),
+        };
+        return Json(json!({ "name": name, "output": output })).into_response();
+    }
+    if name == "kb_search" {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let top_k = args.get("top_k").and_then(Value::as_u64).unwrap_or(4) as usize;
+        let cols: Vec<String> = args
+            .get("collection")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| vec![s.trim().to_string()])
+            .unwrap_or_default();
+        let hits = st.kb.search(&cols, query, top_k);
+        let output = if hits.is_empty() {
+            "No matching excerpts found in local Knowledge Base.".into()
+        } else {
+            kiln_core::rag::format_rag_context(&hits)
         };
         return Json(json!({ "name": name, "output": output })).into_response();
     }
@@ -654,5 +655,52 @@ pub fn apply_agent_to_openai_req(req: &mut Value, agent: &Agent, resolved_model:
     }
     if agent.think && !obj.contains_key("think") && !obj.contains_key("reasoning_effort") {
         obj.insert("think".into(), json!(true));
+    }
+}
+
+/// If the resolved Gem attaches Knowledge Base collections, retrieve the top BM25 chunks
+/// for the latest user message and append them to the system prompt automatically.
+pub fn inject_kb_context_for_agent(kb: &kiln_core::KbStore, req: &mut Value, agent: &Agent) {
+    if agent.kb_collections.is_empty() {
+        return;
+    }
+    let last_user = req
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().rev().find_map(|m| {
+                if m.get("role").and_then(Value::as_str) == Some("user") {
+                    m.get("content").and_then(Value::as_str).map(String::from)
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_default();
+    if last_user.trim().is_empty() {
+        return;
+    }
+    let hits = kb.search(&agent.kb_collections, &last_user, 4);
+    let rag_ctx = kiln_core::rag::format_rag_context(&hits);
+    if rag_ctx.is_empty() {
+        return;
+    }
+    if let Some(arr) = req.get_mut("messages").and_then(Value::as_array_mut) {
+        if arr
+            .first()
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("system")
+        {
+            if let Some(existing) = arr[0]
+                .get("content")
+                .and_then(Value::as_str)
+                .map(String::from)
+            {
+                arr[0]["content"] = json!(format!("{existing}\n\n{rag_ctx}"));
+            }
+        } else {
+            arr.insert(0, json!({"role": "system", "content": rag_ctx}));
+        }
     }
 }
