@@ -1,8 +1,9 @@
 //! Embedded modular web UI assets (`crates/kiln-api/web/`) compiled cleanly into the single `kiln` binary.
 
 use axum::body::Body;
+use axum::extract::State;
 use axum::http::{header, StatusCode};
-use axum::response::{Html, Response};
+use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use std::sync::Arc;
@@ -27,12 +28,28 @@ fn static_resp(content_type: &'static str, body: &'static str) -> Response {
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from(body))
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn index_html(State(st): State<Arc<AppState>>) -> Response {
+    let meta = format!("<meta name=\"kiln-token\" content=\"{}\">", st.auth_token);
+    let rendered = INDEX_HTML.replacen("</head>", &format!("{meta}\n</head>"), 1);
+    let cookie = format!(
+        "kiln_session={}; Path=/; HttpOnly; SameSite=Strict",
+        st.auth_token
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::SET_COOKIE, cookie)
+        .body(Body::from(rendered))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(index_html))
         .route(
             "/favicon.svg",
             get(|| async { static_resp("image/svg+xml; charset=utf-8", FIRE_SVG) }),

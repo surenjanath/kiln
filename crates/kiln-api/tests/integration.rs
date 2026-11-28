@@ -37,6 +37,7 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
     cfg.server.cache_dir = Some(PathBuf::from(tmp_cache.path()));
     let sup = Supervisor::new(llama, cfg);
     let state = AppState::new(sup.clone(), roots);
+    let auth_token = state.auth_token.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -47,25 +48,29 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
 
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // 1. Built-in Fire Web UI + Favicon + Discovery endpoints
-    let ui_html = client
-        .get(format!("{base}/"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(ui_html.contains("Kiln"));
-    let svg = client
-        .get(format!("{base}/favicon.svg"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(svg.contains("<svg"));
+    // 1. Built-in Fire Web UI + Favicon (when `studio` feature is enabled)
+    #[cfg(feature = "studio")]
+    {
+        let ui_html = client
+            .get(format!("{base}/"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(ui_html.contains("Kiln"));
+        assert!(ui_html.contains("kiln-token"));
+        let svg = client
+            .get(format!("{base}/favicon.svg"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(svg.contains("<svg"));
+    }
 
     let h: Value = client
         .get(format!("{base}/health"))
@@ -79,6 +84,7 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
 
     let km: Value = client
         .get(format!("{base}/kiln/models"))
+        .bearer_auth(&auth_token)
         .send()
         .await
         .unwrap()
@@ -236,27 +242,34 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
     assert_eq!(anth["type"], "message");
     assert_eq!(anth["role"], "assistant");
 
-    // 5c. Gems (Custom Agents) API + Built-in Tools + virtual `gem:<id>` model resolution
-    let agents_list: Value = client
-        .get(format!("{base}/kiln/agents"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(agents_list["agents"].as_array().unwrap().len() >= 6);
+    // 5c. Gems (Custom Agents) API + Built-in Tools (when `studio` feature is enabled)
+    #[cfg(feature = "studio")]
+    {
+        let agents_list: Value = client
+            .get(format!("{base}/kiln/agents"))
+            .bearer_auth(&auth_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(agents_list["agents"].as_array().unwrap().len() >= 6);
 
-    let tool_res: Value = client
-        .post(format!("{base}/kiln/tools/execute"))
-        .json(&json!({"name": "calculator", "arguments": {"expression": "(128 * 4096) / 1024"}}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(tool_res["output"], "512");
+        let tool_res: Value = client
+            .post(format!("{base}/kiln/tools/execute"))
+            .bearer_auth(&auth_token)
+            .json(
+                &json!({"name": "calculator", "arguments": {"expression": "(128 * 4096) / 1024"}}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tool_res["output"], "512");
+    }
 
     // 6. /api/ps, /kiln/status & /kiln/metrics show the loaded model + live telemetry
     let ps: Value = client
@@ -271,6 +284,7 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
 
     let st: Value = client
         .get(format!("{base}/kiln/status"))
+        .bearer_auth(&auth_token)
         .send()
         .await
         .unwrap()
@@ -282,6 +296,7 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
 
     let metrics: Value = client
         .get(format!("{base}/kiln/metrics"))
+        .bearer_auth(&auth_token)
         .send()
         .await
         .unwrap()

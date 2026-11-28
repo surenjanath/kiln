@@ -235,14 +235,32 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
         kilnProcess = nil
     }
 
+    // MARK: - Auth Token Helper
+
+    private func kilnAuthToken() -> String? {
+        let path = NSHomeDirectory() + "/.config/kiln/token"
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tok.isEmpty ? nil : tok
+    }
+
+    private func authRequest(url: URL, method: String = "GET", timeout: TimeInterval = 5.0) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        if let tok = kilnAuthToken() {
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        }
+        return req
+    }
+
     // MARK: - Live Polling
 
     private func pollStatus() {
         guard let stURL = URL(string: "\(baseURL)/kiln/status"),
               let modURL = URL(string: "\(baseURL)/kiln/models") else { return }
 
-        var stReq = URLRequest(url: stURL)
-        stReq.timeoutInterval = 1.5
+        let stReq = authRequest(url: stURL, timeout: 1.5)
         URLSession.shared.dataTask(with: stReq) { [weak self] data, resp, _ in
             guard let self else { return }
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
@@ -288,15 +306,15 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
                 self.checkForUpdates(force: false)
             }
 
-            // Fetch models & Gems list
-            URLSession.shared.dataTask(with: modURL) { mData, _, _ in
+            // Fetch models & Gems list (authenticated with Bearer token from ~/.config/kiln/token)
+            URLSession.shared.dataTask(with: self.authRequest(url: modURL)) { mData, _, _ in
                 if let mData,
                    let mObj = try? JSONSerialization.jsonObject(with: mData) as? [String: Any],
                    let arr = mObj["models"] as? [[String: Any]] {
                     self.models = arr.filter { ($0["servable"] as? Bool) == true }
                 }
                 if let aURL = URL(string: "\(self.baseURL)/kiln/agents") {
-                    URLSession.shared.dataTask(with: aURL) { aData, _, _ in
+                    URLSession.shared.dataTask(with: self.authRequest(url: aURL)) { aData, _, _ in
                         if let aData,
                            let aObj = try? JSONSerialization.jsonObject(with: aData) as? [String: Any],
                            let arr = aObj["agents"] as? [[String: Any]] {
@@ -429,8 +447,7 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
     @objc private func warmAndOpenGem(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String,
            let url = URL(string: "\(baseURL)/kiln/agents/\(id)/warm") {
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
+            let req = authRequest(url: url, method: "POST")
             URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
         }
         openWebUI()
@@ -441,8 +458,7 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
         let isLoaded = loadedModels.contains(name)
         let endpoint = isLoaded ? "/kiln/stop" : "/kiln/warm"
         guard let url = URL(string: baseURL + endpoint) else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
+        var req = authRequest(url: url, method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = isLoaded ? ["model": name] : ["model": name, "prefetch": false, "load": true]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -467,8 +483,7 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
 
     @objc private func clearPrefixCache() {
         guard let url = URL(string: "\(baseURL)/kiln/cache") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "DELETE"
+        let req = authRequest(url: url, method: "DELETE")
         URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in self?.pollStatus() }.resume()
     }
 
@@ -522,7 +537,7 @@ final class KilnMenuBarApp: NSObject, NSApplicationDelegate {
     private func checkForUpdates(force: Bool) {
         lastUpdateCheck = Date()
         guard let url = URL(string: "\(baseURL)/kiln/update-check" + (force ? "?force=1" : "")) else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+        URLSession.shared.dataTask(with: authRequest(url: url)) { [weak self] data, _, _ in
             guard let self, let data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             let avail = obj["update_available"] as? Bool ?? false

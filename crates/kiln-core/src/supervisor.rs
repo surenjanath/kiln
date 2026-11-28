@@ -5,7 +5,7 @@ use crate::config::{Config, ModelOverride};
 use crate::gguf;
 use crate::profile::{self, Profile};
 use crate::registry::Model;
-use crate::slot_cache::{SlotInfo, SlotRouter, TelemetrySnapshot};
+use crate::slot_cache::{CacheFingerprint, SlotInfo, SlotRouter, TelemetrySnapshot};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -19,6 +19,30 @@ use tokio::sync::Mutex;
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(300);
 const REAP_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Minimum supported `llama.cpp` build number (older builds lack `--kv-unified`, `--slot-save-path`,
+/// and reliable Apple Silicon Metal Flash Attention).
+pub const MIN_LLAMA_BUILD: u64 = 5000;
+
+/// Extract the numeric build number from `llama-server --version` (e.g. `"1.1.0 (build 12774, ...)"` or `"5400 (...)"`).
+pub fn parse_llama_build(version: &str) -> Option<u64> {
+    if let Some(idx) = version.to_ascii_lowercase().find("build ") {
+        let rest = &version[idx + 6..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = digits.parse::<u64>() {
+            return Some(n);
+        }
+    }
+    let digits: String = version
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.len() >= 4 {
+        return digits.parse::<u64>().ok();
+    }
+    None
+}
 
 /// The llama-server binary kiln drives, and what its build supports.
 #[derive(Debug, Clone, Serialize)]
@@ -90,6 +114,16 @@ impl LlamaServer {
     /// Drop flags this build does not know (with their value), so flag churn degrades instead of failing.
     pub fn filter_args(&self, args: Vec<String>) -> (Vec<String>, Vec<String>) {
         filter_args(&self.help, args)
+    }
+
+    /// Construct a lightweight stub `LlamaServer` for unit & router security tests without spawning a binary.
+    #[doc(hidden)]
+    pub fn stub_for_test() -> Self {
+        LlamaServer {
+            path: PathBuf::from("/nonexistent/llama-server"),
+            version: "1.1.0 (build 12774)".into(),
+            help: "--port --kv-unified --cache-reuse --spec-type --slot-save-path -fit --no-warmup --ctx-checkpoints --reasoning".into(),
+        }
     }
 }
 
@@ -286,20 +320,30 @@ impl Supervisor {
         &self,
         default_model: Option<String>,
         preload_default: Option<bool>,
+        allow_shell_exec: Option<bool>,
     ) -> Config {
-        let mut cfg = self.config.write().unwrap();
-        let cleaned = default_model
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        cfg.server.default_model = cleaned.clone();
-        if let Some(do_preload) = preload_default {
-            if do_preload {
-                if let Some(m) = cleaned {
-                    cfg.server.preload = vec![m];
+        let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(dm) = default_model {
+            let cleaned = Some(dm.trim().to_string()).filter(|s| !s.is_empty());
+            cfg.server.default_model = cleaned.clone();
+            if let Some(do_preload) = preload_default {
+                if do_preload {
+                    if let Some(m) = cleaned {
+                        cfg.server.preload = vec![m];
+                    }
+                } else {
+                    cfg.server.preload.clear();
                 }
-            } else {
-                cfg.server.preload.clear();
             }
+        } else if let Some(do_preload) = preload_default {
+            if !do_preload {
+                cfg.server.preload.clear();
+            } else if let Some(m) = cfg.server.default_model.clone() {
+                cfg.server.preload = vec![m];
+            }
+        }
+        if let Some(allow) = allow_shell_exec {
+            cfg.server.allow_shell_exec = allow;
         }
         cfg.clone()
     }
@@ -541,8 +585,35 @@ impl Supervisor {
             );
         }
         tracing::info!(model = %model.name, port, secs = format!("{:.2}", t0.elapsed().as_secs_f32()), "backend ready");
-        let keep = self.config.read().unwrap().keep_alive();
-        let router = SlotRouter::new(profile.parallel, slot_dir);
+        let cfg_snap = self
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let keep = cfg_snap.keep_alive();
+        let model_mtime_secs = model
+            .modified
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let fp = CacheFingerprint {
+            model_id: if model.digest.is_empty() {
+                model.name.clone()
+            } else {
+                model.digest.clone()
+            },
+            model_size: model.size,
+            model_mtime_secs,
+            llama_version: self.llama.version.clone(),
+            kv_type: profile.kv_type.clone(),
+            ctx_per_slot: profile.ctx_per_slot,
+            parallel: profile.parallel,
+        };
+        let router = SlotRouter::new_with_config(
+            profile.parallel,
+            slot_dir,
+            Some(&fp),
+            cfg_snap.max_disk_cache_bytes(),
+        );
         Ok(Backend {
             child,
             port,

@@ -1,3 +1,5 @@
+mod ops;
+
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
@@ -33,6 +35,9 @@ enum Cmd {
         /// Models to preload into GPU memory immediately on startup (repeatable).
         #[arg(long)]
         preload: Vec<String>,
+        /// Opt in to sandbox shell command execution (jailed via macOS sandbox-exec with network denied).
+        #[arg(long)]
+        allow_shell_exec: bool,
     },
     /// List models found on disk (Ollama store, model_dirs, Hugging Face cache).
     List {
@@ -120,7 +125,7 @@ fn main() -> Result<()> {
         .config
         .clone()
         .unwrap_or_else(|| Config::default_path(&home));
-    let config = Config::load(&cfg_path)?;
+    let mut config = Config::load(&cfg_path)?;
     let mut roots = Roots::default_for_home(&home);
     roots.folders = config.server.model_dirs.clone();
 
@@ -130,7 +135,13 @@ fn main() -> Result<()> {
             host,
             port,
             preload,
-        } => rt.block_on(serve(config, roots, host, port, preload)),
+            allow_shell_exec,
+        } => {
+            if allow_shell_exec {
+                config.server.allow_shell_exec = true;
+            }
+            rt.block_on(serve(config, roots, host, port, preload))
+        }
         Cmd::List { all } => list(&roots, all),
         Cmd::Ps { url } => rt.block_on(ps(&url)),
         Cmd::Show { model } => show(config, &roots, &model),
@@ -184,10 +195,10 @@ fn main() -> Result<()> {
             #[cfg(not(target_os = "macos"))]
             bail!("kiln app (menu bar icon) is macOS-only");
         }
-        Cmd::About => rt.block_on(about_cmd(&cfg_path)),
-        Cmd::Update => rt.block_on(update_cmd()),
-        Cmd::Install => install_cmd(),
-        Cmd::Doctor => doctor(config, &roots, &cfg_path),
+        Cmd::About => rt.block_on(ops::about_cmd(&cfg_path)),
+        Cmd::Update => rt.block_on(ops::update_cmd()),
+        Cmd::Install => ops::install_cmd(),
+        Cmd::Doctor => ops::doctor(config, &roots, &cfg_path),
     }
 }
 
@@ -312,10 +323,30 @@ fn list(roots: &Roots, all: bool) -> Result<()> {
     Ok(())
 }
 
+fn read_cli_auth_token() -> Option<String> {
+    if let Ok(t) = std::env::var("KILN_AUTH_TOKEN") {
+        let s = t.trim();
+        if !s.is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    let path = Config::auth_token_path(&home_dir());
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn with_auth(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    match read_cli_auth_token() {
+        Some(tok) => req.bearer_auth(tok),
+        None => req,
+    }
+}
+
 async fn get_json(url: &str) -> Result<Value> {
     let c = reqwest::Client::builder().no_proxy().build()?;
-    let r = c
-        .get(url)
+    let r = with_auth(c.get(url))
         .send()
         .await
         .with_context(|| format!("is kiln running? GET {url}"))?;
@@ -573,8 +604,7 @@ async fn warm(roots: &Roots, name: &str, disk_only: bool, url: &str) -> Result<(
             .await
             .is_ok()
     {
-        let r: Value = client
-            .post(format!("{base}/kiln/warm"))
+        let r: Value = with_auth(client.post(format!("{base}/kiln/warm")))
             .json(&json!({"model": name, "prefetch": true, "load": true}))
             .send()
             .await?
@@ -788,8 +818,7 @@ async fn bench_cmd(model: &str, against: Option<&str>, url: &str, ollama_url: &s
 
     if against.is_some_and(|a| a.eq_ignore_ascii_case("ollama")) {
         // Unload kiln first so both get full GPU/RAM fairly!
-        let _ = client
-            .post(format!("{}/kiln/stop", url.trim_end_matches('/')))
+        let _ = with_auth(client.post(format!("{}/kiln/stop", url.trim_end_matches('/'))))
             .json(&json!({"model": model}))
             .send()
             .await;
@@ -860,8 +889,7 @@ async fn bench_cmd(model: &str, against: Option<&str>, url: &str, ollama_url: &s
 
 async fn stop(url: &str, model: &str) -> Result<()> {
     let c = reqwest::Client::builder().no_proxy().build()?;
-    let r: Value = c
-        .post(format!("{}/kiln/stop", url.trim_end_matches('/')))
+    let r: Value = with_auth(c.post(format!("{}/kiln/stop", url.trim_end_matches('/'))))
         .json(&json!({"model": model}))
         .send()
         .await
@@ -876,189 +904,6 @@ async fn stop(url: &str, model: &str) -> Result<()> {
         } else {
             "was not loaded"
         }
-    );
-    Ok(())
-}
-
-fn doctor(config: Config, roots: &Roots, cfg_path: &std::path::Path) -> Result<()> {
-    println!(
-        "config:       {} ({})",
-        cfg_path.display(),
-        if cfg_path.exists() {
-            "found"
-        } else {
-            "not present, using defaults"
-        }
-    );
-    match LlamaServer::discover(config.server.llama_server.as_deref()) {
-        Ok(l) => {
-            println!("llama-server: {} (version {})", l.path.display(), l.version);
-            for f in [
-                "--kv-unified",
-                "--cache-reuse",
-                "--cache-ram",
-                "--spec-type",
-                "--slot-save-path",
-                "--jinja",
-                "--no-warmup",
-                "-fit",
-                "--ctx-checkpoints",
-                "--reasoning",
-            ] {
-                println!("  {f:<20} {}", if l.supports(f) { "ok" } else { "MISSING" });
-            }
-        }
-        Err(e) => println!("llama-server: NOT FOUND: {e:#}"),
-    }
-    let mem = kiln_core::profile::total_memory().unwrap_or(0);
-    let sup_budget = config
-        .server
-        .memory_budget_gb
-        .map(|g| (g * (1u64 << 30) as f64) as u64)
-        .unwrap_or_else(kiln_core::profile::default_budget);
-    println!(
-        "memory:       {} total, budget {}",
-        gib(mem),
-        gib(sup_budget)
-    );
-    let reg = Registry::scan(roots);
-    let ok = reg.models.values().filter(|m| m.servable()).count();
-    println!(
-        "models:       {ok} servable, {} not servable",
-        reg.models.len() - ok
-    );
-    if let Some(o) = &roots.ollama {
-        println!("ollama store: {}", o.display());
-    }
-    Ok(())
-}
-
-async fn about_cmd(cfg_path: &std::path::Path) -> Result<()> {
-    let ver = env!("CARGO_PKG_VERSION");
-    let commit = option_env!("KILN_COMMIT").unwrap_or("unknown");
-    let built = option_env!("KILN_BUILT").unwrap_or("unknown");
-    println!("Kiln v{ver}");
-    println!("commit:     {commit}");
-    println!("built:      {built} (unix epoch)");
-    println!(
-        "platform:   {}/{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
-    println!("repository: https://github.com/{}", kiln_api::version::REPO);
-    println!("config:     {}", cfg_path.display());
-    let st = kiln_api::version::check_github_latest().await;
-    if st.update_available {
-        println!(
-            "update:     v{} available -> {}",
-            st.latest.as_deref().unwrap_or("?"),
-            st.release_url
-        );
-    } else if let Some(latest) = st.latest {
-        println!("update:     up to date (latest release: v{latest})");
-    } else {
-        println!("update:     {} ({})", st.status, st.release_url);
-    }
-    Ok(())
-}
-
-async fn update_cmd() -> Result<()> {
-    let st = kiln_api::version::check_github_latest().await;
-    println!("Current version: v{}", st.current);
-    if st.update_available {
-        println!(
-            "New release available: v{}\nDownload: {}\n\nUpdating replaces only the program binary / Kiln.app; your config, Gems, and cache stay intact.",
-            st.latest.as_deref().unwrap_or("?"),
-            st.release_url
-        );
-    } else if let Some(latest) = st.latest {
-        println!("Kiln is up to date (latest release: v{latest}).");
-    } else {
-        println!("Status: {} ({})", st.status, st.release_url);
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let to = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &to)?;
-        } else {
-            std::fs::copy(entry.path(), to)?;
-        }
-    }
-    Ok(())
-}
-
-fn install_cmd() -> Result<()> {
-    let ver = env!("CARGO_PKG_VERSION");
-    let exe = std::env::current_exe().context("cannot determine current executable")?;
-
-    #[cfg(target_os = "macos")]
-    {
-        // If running inside Kiln.app or next to ./Kiln.app, install the whole .app bundle to /Applications (or ~/Applications).
-        let bundle_from_exe = exe
-            .parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .filter(|p| p.extension().is_some_and(|e| e == "app"))
-            .map(PathBuf::from);
-        let cwd_bundle = std::env::current_dir()
-            .ok()
-            .map(|d| d.join("Kiln.app"))
-            .filter(|p| p.exists());
-        if let Some(src_app) = bundle_from_exe.or(cwd_bundle) {
-            let dst_dir = if std::fs::OpenOptions::new()
-                .write(true)
-                .open("/Applications")
-                .is_ok()
-                || std::fs::metadata("/Applications").is_ok()
-            {
-                let probe = PathBuf::from("/Applications/.kiln-write-test");
-                if std::fs::create_dir(&probe).is_ok() {
-                    let _ = std::fs::remove_dir(&probe);
-                    PathBuf::from("/Applications")
-                } else {
-                    home_dir().join("Applications")
-                }
-            } else {
-                home_dir().join("Applications")
-            };
-            std::fs::create_dir_all(&dst_dir)?;
-            let dst_app = dst_dir.join("Kiln.app");
-            if src_app.canonicalize().ok() == dst_app.canonicalize().ok() {
-                println!("Kiln v{ver} is already installed at {}.", dst_app.display());
-                return Ok(());
-            }
-            if dst_app.exists() {
-                std::fs::remove_dir_all(&dst_app)?;
-            }
-            copy_dir_recursive(&src_app, &dst_app)?;
-            println!(
-                "Installed Kiln v{ver} to {}.\nYour ~/.config/kiln (settings & Gems) and ~/.cache/kiln were preserved.",
-                dst_app.display()
-            );
-            return Ok(());
-        }
-    }
-
-    let bin_dir = home_dir().join(".local").join("bin");
-    std::fs::create_dir_all(&bin_dir)?;
-    let bin_name = if cfg!(windows) { "kiln.exe" } else { "kiln" };
-    let dst = bin_dir.join(bin_name);
-    if exe.canonicalize().ok() == dst.canonicalize().ok() {
-        println!("Kiln v{ver} is already installed at {}.", dst.display());
-        return Ok(());
-    }
-    std::fs::copy(&exe, &dst)?;
-    println!(
-        "Installed Kiln v{ver} to {}.\nYour ~/.config/kiln (settings & Gems) and ~/.cache/kiln were preserved.",
-        dst.display()
     );
     Ok(())
 }

@@ -45,13 +45,13 @@ pub struct UpdateCache {
 
 impl UpdateCache {
     pub fn get_fresh(&self) -> Option<UpdateStatus> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.as_ref()
             .and_then(|(at, val)| (at.elapsed() < CACHE_TTL).then(|| val.clone()))
     }
 
     pub fn put(&self, val: UpdateStatus) {
-        *self.inner.lock().unwrap() = Some((Instant::now(), val));
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), val));
     }
 }
 

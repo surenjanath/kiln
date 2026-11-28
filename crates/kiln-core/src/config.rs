@@ -49,6 +49,12 @@ pub struct ServerConfig {
     pub preload: Vec<String>,
     /// Directory for backend logs and saved slot caches. Default `~/.cache/kiln`.
     pub cache_dir: Option<PathBuf>,
+    /// Opt-in flag to allow sandbox shell command execution (`POST /kiln/sandbox/{id}/exec`, MCP `kiln_sandbox_exec`).
+    /// Disabled by default for defense-in-depth; on macOS commands run inside kernel `sandbox-exec`.
+    #[serde(default)]
+    pub allow_shell_exec: bool,
+    /// Maximum disk space (GiB) for NVMe KV prefix caches under `~/.cache/kiln/slots`. Default `8.0`.
+    pub max_disk_cache_gb: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -71,6 +77,21 @@ impl Config {
         std::env::var_os("KILN_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config/kiln/kiln.toml"))
+    }
+
+    pub fn auth_token_path(home: &Path) -> PathBuf {
+        std::env::var_os("KILN_TOKEN_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config/kiln/token"))
+    }
+
+    pub fn max_disk_cache_bytes(&self) -> u64 {
+        let gb = self
+            .server
+            .max_disk_cache_gb
+            .unwrap_or(8.0)
+            .clamp(0.25, 256.0);
+        (gb * (1u64 << 30) as f64) as u64
     }
 
     /// Load the file if it exists; a missing file means defaults.
@@ -111,14 +132,16 @@ impl Config {
         self.models.get(model).cloned().unwrap_or_default()
     }
 
-    /// Persist this configuration cleanly as TOML to `path`.
+    /// Persist this configuration atomically as TOML to `path`.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
         let text = toml::to_string_pretty(self)?;
-        std::fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, &text).with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("rename {}", path.display()))?;
         Ok(())
     }
 }

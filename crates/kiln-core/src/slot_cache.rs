@@ -9,7 +9,7 @@
 //!    agents' slots in ~70 ms instead of re-prefilling 8k–32k tokens repeatedly.
 
 use crate::registry::sha256_hex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,66 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 const MIN_SHARED_PREFIX_CHARS: usize = 600;
 /// Maximum cached prefix files kept on disk per model before LRU pruning.
 const MAX_DISK_PREFIX_FILES: usize = 16;
+/// Default total disk KV cache cap across all models (8 GiB).
+pub const DEFAULT_MAX_DISK_CACHE_BYTES: u64 = 8 * (1u64 << 30);
+
+/// Version fingerprint stored alongside saved NVMe KV slots (`cache_manifest.json`).
+/// Any mismatch in model bytes/mtime, `llama.cpp` build, KV quantization, or context invalidates
+/// stale `.bin` files immediately so incompatible state is never loaded silently.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheFingerprint {
+    pub model_id: String,
+    pub model_size: u64,
+    pub model_mtime_secs: u64,
+    pub llama_version: String,
+    pub kv_type: String,
+    pub ctx_per_slot: u32,
+    pub parallel: u32,
+}
+
+/// Verify `<slot_dir>/cache_manifest.json` against `expected`. If missing or mismatched,
+/// purge all stale `pfx_*.bin` files in `slot_dir` and write the new manifest atomically.
+/// Returns the number of stale files purged.
+pub fn ensure_cache_version(slot_dir: &Path, expected: &CacheFingerprint) -> usize {
+    let manifest_path = slot_dir.join("cache_manifest.json");
+    let matches_existing = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<CacheFingerprint>(&raw).ok())
+        .is_some_and(|existing| existing == *expected);
+    if matches_existing {
+        return 0;
+    }
+    let mut purged = 0usize;
+    if let Ok(rd) = std::fs::read_dir(slot_dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with("pfx_") && s.ends_with(".bin"))
+                && std::fs::remove_file(ent.path()).is_ok()
+            {
+                purged += 1;
+            }
+        }
+    }
+    if std::fs::create_dir_all(slot_dir).is_ok() {
+        if let Ok(json) = serde_json::to_string_pretty(expected) {
+            let tmp = slot_dir.join("cache_manifest.json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &manifest_path);
+            }
+        }
+    }
+    if purged > 0 {
+        tracing::info!(
+            dir = %slot_dir.display(),
+            purged,
+            llama_version = %expected.llama_version,
+            "invalidated stale NVMe slot cache after model/llama.cpp/profile change"
+        );
+    }
+    purged
+}
 
 #[derive(Debug, Clone)]
 pub struct PrefixPlan {
@@ -176,6 +236,7 @@ pub struct SlotRouter {
     notify: Notify,
     prefix_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     slot_dir: Option<PathBuf>,
+    max_disk_cache_bytes: u64,
     pub telemetry: Arc<Telemetry>,
 }
 
@@ -207,6 +268,18 @@ enum MatchKind {
 
 impl SlotRouter {
     pub fn new(parallel: u32, slot_dir: Option<PathBuf>) -> Arc<Self> {
+        Self::new_with_config(parallel, slot_dir, None, DEFAULT_MAX_DISK_CACHE_BYTES)
+    }
+
+    pub fn new_with_config(
+        parallel: u32,
+        slot_dir: Option<PathBuf>,
+        fingerprint: Option<&CacheFingerprint>,
+        max_disk_cache_bytes: u64,
+    ) -> Arc<Self> {
+        if let (Some(dir), Some(fp)) = (&slot_dir, fingerprint) {
+            ensure_cache_version(dir, fp);
+        }
         let n = parallel.max(1) as usize;
         let slots = (0..n).map(|_| SlotEntry::default()).collect();
         Arc::new(Self {
@@ -214,6 +287,7 @@ impl SlotRouter {
             notify: Notify::new(),
             prefix_locks: StdMutex::new(HashMap::new()),
             slot_dir,
+            max_disk_cache_bytes: max_disk_cache_bytes.max(64 << 20),
             telemetry: Arc::new(Telemetry::default()),
         })
     }
@@ -302,6 +376,9 @@ impl SlotRouter {
                     .disk_cache_saves
                     .fetch_add(1, Ordering::Relaxed);
                 prune_old_prefixes(dir, MAX_DISK_PREFIX_FILES);
+                if let Some(slots_root) = dir.parent() {
+                    prune_disk_cache_to_budget(slots_root, self.max_disk_cache_bytes);
+                }
             }
         }
 
@@ -730,6 +807,56 @@ fn prune_old_prefixes(dir: &Path, max_files: usize) {
     }
 }
 
+/// Evict least-recently-used `pfx_*.bin` files across all model slot directories until total
+/// disk usage under `slots_root` is within `max_bytes`. Returns `(files_removed, bytes_freed)`.
+pub fn prune_disk_cache_to_budget(slots_root: &Path, max_bytes: u64) -> (usize, u64) {
+    let Ok(models) = std::fs::read_dir(slots_root) else {
+        return (0, 0);
+    };
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+    for m in models.flatten() {
+        if !m.path().is_dir() {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(m.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let fname = f.file_name();
+            if !fname
+                .to_str()
+                .is_some_and(|s| s.starts_with("pfx_") && s.ends_with(".bin"))
+            {
+                continue;
+            }
+            if let Ok(md) = f.metadata() {
+                let len = md.len();
+                let mtime = md.modified().unwrap_or(std::time::UNIX_EPOCH);
+                total = total.saturating_add(len);
+                entries.push((mtime, len, f.path()));
+            }
+        }
+    }
+    if total <= max_bytes {
+        return (0, 0);
+    }
+    entries.sort_by_key(|(m, _, _)| *m);
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    for (_, len, path) in entries {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            freed = freed.saturating_add(len);
+            removed += 1;
+        }
+    }
+    (removed, freed)
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -850,5 +977,93 @@ mod tests {
             router.telemetry.slot_session_hits.load(Ordering::Relaxed),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn slot_router_evicts_lru_slot_under_pressure() {
+        let router = SlotRouter::new(2, None);
+        let client = reqwest::Client::new();
+        let p0 = PrefixPlan {
+            session_key: 10,
+            shared: None,
+        };
+        let p1 = PrefixPlan {
+            session_key: 20,
+            shared: None,
+        };
+        let p2 = PrefixPlan {
+            session_key: 30,
+            shared: None,
+        };
+
+        let g0 = router.prepare(&client, "http://127.0.0.1:1", &p0).await;
+        let s0 = g0.id_slot;
+        drop(g0);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+
+        let g1 = router.prepare(&client, "http://127.0.0.1:1", &p1).await;
+        let s1 = g1.id_slot;
+        assert_ne!(s0, s1);
+        drop(g1);
+
+        // Third distinct session must evict the least-recently-used slot (s0), preserving s1!
+        let g2 = router.prepare(&client, "http://127.0.0.1:1", &p2).await;
+        assert_eq!(g2.id_slot, s0);
+        drop(g2);
+    }
+
+    #[test]
+    fn disk_cache_invalidates_on_llama_version_or_model_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("ornith_35b");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pfx_aaa.bin"), b"stale-kv-data").unwrap();
+
+        let fp1 = CacheFingerprint {
+            model_id: "sha256:abc".into(),
+            model_size: 1000,
+            model_mtime_secs: 1700000000,
+            llama_version: "1.1.0 (build 12774)".into(),
+            kv_type: "q8_0".into(),
+            ctx_per_slot: 16384,
+            parallel: 4,
+        };
+        // First run without manifest purges unversioned stale files and writes manifest.
+        assert_eq!(ensure_cache_version(&dir, &fp1), 1);
+        assert!(!dir.join("pfx_aaa.bin").exists());
+
+        // Matching version keeps new cache files intact.
+        std::fs::write(dir.join("pfx_bbb.bin"), b"fresh-kv-data").unwrap();
+        assert_eq!(ensure_cache_version(&dir, &fp1), 0);
+        assert!(dir.join("pfx_bbb.bin").exists());
+
+        // Upgrading llama.cpp invalidates the old binary cache automatically!
+        let mut fp2 = fp1.clone();
+        fp2.llama_version = "1.2.0 (build 13500)".into();
+        assert_eq!(ensure_cache_version(&dir, &fp2), 1);
+        assert!(!dir.join("pfx_bbb.bin").exists());
+    }
+
+    #[test]
+    fn disk_cache_enforces_size_budget_lru() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m1 = tmp.path().join("model_a");
+        let m2 = tmp.path().join("model_b");
+        std::fs::create_dir_all(&m1).unwrap();
+        std::fs::create_dir_all(&m2).unwrap();
+
+        std::fs::write(m1.join("pfx_old.bin"), vec![1u8; 600]).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(m2.join("pfx_mid.bin"), vec![2u8; 600]).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(m1.join("pfx_new.bin"), vec![3u8; 600]).unwrap();
+
+        // Total is 1800 bytes; cap to 1300 bytes -> must evict pfx_old.bin only.
+        let (removed, freed) = prune_disk_cache_to_budget(tmp.path(), 1300);
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 600);
+        assert!(!m1.join("pfx_old.bin").exists());
+        assert!(m2.join("pfx_mid.bin").exists());
+        assert!(m1.join("pfx_new.bin").exists());
     }
 }

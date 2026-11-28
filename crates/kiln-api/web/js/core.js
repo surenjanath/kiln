@@ -3,6 +3,29 @@
 // ============ CORE STATE, 8 THEMES, TOASTS, DIALOGS, SYNTAX HIGHLIGHTING & STREAMING ============
 const $ = (s) => document.querySelector(s);
 const originUrl = location.origin;
+const KILN_AUTH_TOKEN = document.querySelector('meta[name="kiln-token"]')?.getAttribute('content') || '';
+
+// Attach Kiln's per-installation auth token automatically to same-origin /kiln/* and /mcp requests.
+(function patchKilnFetch() {
+  if (!KILN_AUTH_TOKEN) return;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    try {
+      const urlStr = typeof input === 'string' ? input : (input instanceof URL ? input.href : input?.url || '');
+      const u = new URL(urlStr, originUrl);
+      if (u.origin === originUrl && (u.pathname.startsWith('/kiln/') || u.pathname === '/mcp' || u.pathname.startsWith('/mcp/'))) {
+        const nextInit = { ...(init || {}) };
+        const headers = new Headers(nextInit.headers || (input instanceof Request ? input.headers : undefined));
+        if (!headers.has('X-Kiln-Token') && !headers.has('Authorization')) {
+          headers.set('X-Kiln-Token', KILN_AUTH_TOKEN);
+        }
+        nextInit.headers = headers;
+        return origFetch(input, nextInit);
+      }
+    } catch {}
+    return origFetch(input, init);
+  };
+})();
 
 const BUILTIN_TOOL_DEFS = {
   calculator: { type: 'function', function: { name: 'calculator', description: 'Evaluate an exact arithmetic math expression like (128 * 4096) / 1024', parameters: { type: 'object', properties: { expression: { type: 'string' } }, required: ['expression'] } } },

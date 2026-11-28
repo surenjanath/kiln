@@ -337,19 +337,40 @@ pub async fn perform_web_search(query: &str, limit: usize) -> Result<Vec<WebSear
     Ok(out)
 }
 
-/// Fetch a URL and extract readable text (reused by `web_fetch` tool, KB URL ingestion, and MCP).
+/// Fetch a public URL and extract readable text (SSRF-protected: blocks loopback, private, and metadata IPs).
 pub async fn fetch_url_text(url: &str, max_chars: usize) -> Result<(u16, String), String> {
-    let url = url.trim();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("url must start with http:// or https://".into());
-    }
+    let validated = crate::security::validate_public_url(url).await?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .user_agent(format!("kiln/{}", crate::VERSION))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            let u = attempt.url();
+            if !matches!(u.scheme(), "http" | "https") {
+                return attempt.error("blocked non-http redirect");
+            }
+            if let Some(h) = u.host_str() {
+                let low = h
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .to_ascii_lowercase();
+                if low == "localhost"
+                    || low.ends_with(".local")
+                    || low.ends_with(".internal")
+                    || low
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(crate::security::is_blocked_ip)
+                {
+                    return attempt.error("blocked redirect to private/local address");
+                }
+            }
+            attempt.follow()
+        }))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
     let resp = client
-        .get(url)
+        .get(validated)
         .send()
         .await
         .map_err(|e| format!("fetch failed: {e}"))?;

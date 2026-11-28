@@ -381,6 +381,12 @@ async fn call_tool(st: &Arc<AppState>, name: &str, args: &Value) -> Value {
             }
         }
         "kiln_sandbox_exec" => {
+            if !sandbox::shell_exec_enabled(st) {
+                return tool_text(
+                    "Sandbox shell execution is disabled by default for security. Enable `allow_shell_exec = true` in ~/.config/kiln/kiln.toml or run `kiln serve --allow-shell-exec`.".into(),
+                    true,
+                );
+            }
             let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
             if cmd.trim().is_empty() {
                 return tool_text("command is required".into(), true);

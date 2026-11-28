@@ -49,14 +49,14 @@ pub struct PullManager {
 
 impl PullManager {
     pub fn list(&self) -> Vec<PullStatus> {
-        let g = self.entries.lock().unwrap();
+        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<PullStatus> = g.values().map(|e| e.info.clone()).collect();
         out.sort_by(|a, b| b.id.cmp(&a.id));
         out
     }
 
     pub fn cancel(&self, id: &str) -> bool {
-        let mut g = self.entries.lock().unwrap();
+        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = g.get_mut(id) {
             e.cancel.store(true, Ordering::SeqCst);
             if e.info.status == "downloading" {
@@ -70,12 +70,17 @@ impl PullManager {
     fn insert(&self, info: PullStatus, cancel: Arc<AtomicBool>) {
         self.entries
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(info.id.clone(), PullEntry { info, cancel });
     }
 
     fn update<F: FnOnce(&mut PullStatus)>(&self, id: &str, f: F) {
-        if let Some(e) = self.entries.lock().unwrap().get_mut(id) {
+        if let Some(e) = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(id)
+        {
             f(&mut e.info);
         }
     }

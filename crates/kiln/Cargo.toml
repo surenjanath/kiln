@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["studio"]
+studio = ["kiln-api/studio"]
+
 [[bin]]
 name = "kiln"
 path = "src/main.rs"
@@ -14,7 +18,7 @@ anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true
-kiln-api = { path = "../kiln-api" }
+kiln-api = { path = "../kiln-api", default-features = false }
 kiln-core = { path = "../kiln-core" }
 reqwest.workspace = true
 serde_json.workspace = true

@@ -11,7 +11,10 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static AGENTS_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KnowledgeDoc {
@@ -343,6 +346,7 @@ impl AgentStore {
     }
 
     pub fn upsert(&self, mut agent: Agent) -> Result<Agent> {
+        let _guard = AGENTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if agent.id.trim().is_empty() {
             agent.id = slugify(&agent.name);
         } else {
@@ -355,7 +359,7 @@ impl AgentStore {
             }
             doc.bytes = doc.content.len();
         }
-        let mut all = self.list();
+        let mut all = self.list_unlocked();
         if let Some(existing) = all.iter_mut().find(|a| a.id == agent.id) {
             *existing = agent.clone();
         } else {
@@ -366,7 +370,8 @@ impl AgentStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let mut all = self.list();
+        let _guard = AGENTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.list_unlocked();
         let before = all.len();
         all.retain(|a| a.id != id);
         if all.len() == before {
@@ -376,14 +381,23 @@ impl AgentStore {
         Ok(true)
     }
 
+    fn list_unlocked(&self) -> Vec<Agent> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(s) => serde_json::from_str::<Vec<Agent>>(&s).unwrap_or_else(|_| default_gems()),
+            Err(_) => default_gems(),
+        }
+    }
+
     fn save_all(&self, agents: &[Agent]) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
         let text = serde_json::to_string_pretty(agents)?;
-        std::fs::write(&self.path, text)
-            .with_context(|| format!("write {}", self.path.display()))?;
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("rename {}", self.path.display()))?;
         Ok(())
     }
 }

@@ -356,6 +356,16 @@ async fn run_program_in_sandbox(
     }
 }
 
+/// Whether sandbox shell execution is explicitly enabled (`allow_shell_exec = true` in `kiln.toml`
+/// or `KILN_ALLOW_SHELL_EXEC=1`). Disabled by default for defense-in-depth.
+pub fn shell_exec_enabled(st: &AppState) -> bool {
+    if st.sup.config_snapshot().server.allow_shell_exec {
+        return true;
+    }
+    std::env::var("KILN_ALLOW_SHELL_EXEC")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 pub async fn exec_in_sandbox(
     root: &StdPath,
     env_dir: &StdPath,
@@ -369,6 +379,23 @@ pub async fn exec_in_sandbox(
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", command]);
+        c
+    } else if cfg!(target_os = "macos") && StdPath::new("/usr/bin/sandbox-exec").is_file() {
+        // Kernel-enforced macOS Seatbelt sandbox: writes restricted to root/env_dir, network denied,
+        // and credential directories (~/.ssh, ~/.aws, ~/.config/kiln, Keychains) unreadable.
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon_env = std::fs::canonicalize(env_dir).unwrap_or_else(|_| env_dir.to_path_buf());
+        let profile = crate::security::macos_seatbelt_profile(
+            &canon_root,
+            &canon_env,
+            &kiln_core::config::home_dir(),
+        );
+        let profile_path = canon_env.join("kiln.sb");
+        let _ = std::fs::write(&profile_path, profile);
+        let mut c = Command::new("/usr/bin/sandbox-exec");
+        c.arg("-f")
+            .arg(&profile_path)
+            .args(["/bin/sh", "-c", command]);
         c
     } else {
         let mut c = Command::new("sh");
@@ -981,12 +1008,19 @@ pub struct ExecReq {
     pub timeout_secs: Option<u64>,
 }
 
-/// `POST /kiln/sandbox/{id}/exec` — execute a shell/code command inside the sandbox.
+/// `POST /kiln/sandbox/{id}/exec` — execute a shell/code command inside the sandbox (opt-in).
 pub async fn exec_command(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(req): Json<ExecReq>,
 ) -> Response {
+    if !shell_exec_enabled(&state) {
+        return oai_error(
+            StatusCode::FORBIDDEN,
+            "shell_exec_disabled",
+            "Sandbox shell execution is disabled by default. Opt in via `allow_shell_exec = true` in ~/.config/kiln/kiln.toml, `kiln serve --allow-shell-exec`, or Settings in Kiln Studio.",
+        );
+    }
     if let Err(e) = validate_sandbox_id(&id) {
         return oai_error(StatusCode::BAD_REQUEST, "invalid_request_error", e);
     }
@@ -1253,13 +1287,20 @@ pub async fn dispatch_tool(
             }
         }
         "run_command" => {
-            let command = args["command"].as_str().unwrap_or("");
-            let timeout = args["timeout_secs"]
-                .as_u64()
-                .unwrap_or(DEFAULT_TIMEOUT_SECS);
-            match exec_in_sandbox(&root, &env_dir, command, timeout).await {
-                Ok(out) => serde_json::to_value(out).unwrap_or_else(|_| json!({"ok": false})),
-                Err(e) => json!({ "ok": false, "error": e }),
+            if !shell_exec_enabled(&state) {
+                json!({
+                    "ok": false,
+                    "error": "Sandbox shell execution is disabled by default. Enable `allow_shell_exec = true` in Settings or kiln.toml."
+                })
+            } else {
+                let command = args["command"].as_str().unwrap_or("");
+                let timeout = args["timeout_secs"]
+                    .as_u64()
+                    .unwrap_or(DEFAULT_TIMEOUT_SECS);
+                match exec_in_sandbox(&root, &env_dir, command, timeout).await {
+                    Ok(out) => serde_json::to_value(out).unwrap_or_else(|_| json!({"ok": false})),
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
             }
         }
         "verify_sandbox" | "http_test" => verify_sandbox(&root, &env_dir).await,
@@ -1306,13 +1347,16 @@ fn serve_preview_file(state: &AppState, id: &str, rel: &str) -> Response {
     if target.is_dir() {
         target = target.join("index.html");
     }
+    const PREVIEW_CSP: &str =
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; frame-ancestors 'self'";
     match std::fs::read(&target) {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, mime_for_path(&target))
             .header(header::CACHE_CONTROL, "no-store")
+            .header(header::CONTENT_SECURITY_POLICY, PREVIEW_CSP)
             .body(Body::from(bytes))
-            .unwrap(),
+            .unwrap_or_else(|_| Response::new(Body::empty())),
         Err(_) => {
             if rel == "index.html" {
                 let files = list_sandbox_files_sync(&root);
@@ -1337,8 +1381,9 @@ fn serve_preview_file(state: &AppState, id: &str, rel: &str) -> Response {
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                     .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::CONTENT_SECURITY_POLICY, PREVIEW_CSP)
                     .body(Body::from(html))
-                    .unwrap()
+                    .unwrap_or_else(|_| Response::new(Body::empty()))
             } else {
                 oai_error(
                     StatusCode::NOT_FOUND,

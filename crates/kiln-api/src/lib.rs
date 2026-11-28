@@ -5,29 +5,41 @@
 //! - Ollama-compatible API (`/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/tags`, `/api/ps`, `/api/show`, `/api/version`)
 //! - kiln control, cache & live metrics (`/kiln/status`, `/kiln/models`, `/kiln/metrics`, `/kiln/cache`, `/kiln/stop`, `/kiln/warm`)
 
+#[cfg(feature = "studio")]
 pub mod agents_api;
 pub mod anthropic;
+#[cfg(feature = "studio")]
 pub mod bench_tune;
+#[cfg(feature = "studio")]
 pub mod doctor;
+#[cfg(feature = "studio")]
 pub mod hf_pull;
+#[cfg(feature = "studio")]
 pub mod mcp;
 pub mod ollama;
+#[cfg(feature = "studio")]
 pub mod rag_api;
+#[cfg(feature = "studio")]
 pub mod research;
+#[cfg(feature = "studio")]
 pub mod sandbox;
+pub mod security;
 pub mod think;
 pub mod version;
+#[cfg(feature = "studio")]
 pub mod web_assets;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
-use axum::middleware::{self, Next};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+#[cfg(feature = "studio")]
+use axum::routing::put;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
-use kiln_core::config::home_dir;
+use kiln_core::config::{home_dir, Config};
 use kiln_core::{
     gguf, prefetch, slot_cache, Agent, AgentStore, KbStore, Model, Registry, Roots, Supervisor,
 };
@@ -61,7 +73,9 @@ pub struct AppState {
     pub registry: RwLock<Registry>,
     pub agents: AgentStore,
     pub kb: KbStore,
+    #[cfg(feature = "studio")]
     pub pulls: hf_pull::PullManager,
+    pub auth_token: String,
     pub client: reqwest::Client,
     pub update_cache: version::UpdateCache,
     history: Mutex<VecDeque<RequestRecord>>,
@@ -70,9 +84,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(sup: Arc<Supervisor>, roots: Roots) -> Arc<AppState> {
+        let home = home_dir();
         let registry = Registry::scan(&roots);
-        let agents = AgentStore::new(AgentStore::default_path(&home_dir()));
-        let kb = KbStore::new(KbStore::default_dir(&home_dir()));
+        let agents = AgentStore::new(AgentStore::default_path(&home));
+        let kb = KbStore::new(KbStore::default_dir(&home));
+        let auth_token = security::load_or_create_token(&Config::auth_token_path(&home));
         let client = reqwest::Client::builder()
             .no_proxy() // backends are on localhost; never route through HTTP(S)_PROXY
             .connect_timeout(Duration::from_secs(5))
@@ -86,7 +102,9 @@ impl AppState {
             registry: RwLock::new(registry),
             agents,
             kb,
+            #[cfg(feature = "studio")]
             pulls: hf_pull::PullManager::default(),
+            auth_token,
             client,
             update_cache: version::UpdateCache::default(),
             history: Mutex::new(VecDeque::with_capacity(MAX_HISTORY)),
@@ -161,7 +179,7 @@ impl AppState {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let mut h = self.history.lock().unwrap();
+        let mut h = self.history.lock().unwrap_or_else(|e| e.into_inner());
         if h.len() >= MAX_HISTORY {
             h.pop_front();
         }
@@ -179,41 +197,10 @@ impl AppState {
     }
 }
 
-async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
-    if req.method() == Method::OPTIONS {
-        return Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .header(
-                header::ACCESS_CONTROL_ALLOW_METHODS,
-                "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-            )
-            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
-            .body(Body::empty())
-            .unwrap();
-    }
-    let mut resp = next.run(req).await;
-    let h = resp.headers_mut();
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
-    );
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("*"),
-    );
-    resp
-}
-
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
-        // Built-in modular Kiln Studio Web UI (embedded via include_str! in web_assets.rs)
-        .merge(web_assets::routes())
+    let base = Router::new()
         .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+        .route("/metrics", get(prometheus_metrics))
         // OpenAI-compatible endpoints (R16)
         .route("/v1/models", get(v1_models))
         .route(
@@ -245,22 +232,27 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/embeddings",
             post(|s, j| ollama::api_embed(s, j, true)),
         )
-        // kiln management, Gems (Custom Agents), version/updates, telemetry, config & disk prefix cache (R19)
+        // Core kiln management & telemetry (protected by security_middleware token auth)
         .route("/kiln/status", get(kiln_status))
         .route(
             "/kiln/version",
             get(|| async { Json(version::build_info_json()) }),
         )
         .route("/kiln/update-check", get(version::update_check))
-        .route("/kiln/system", get(doctor::system_info))
-        .route("/kiln/doctor", get(doctor::run_doctor))
-        .route("/kiln/doctor/fix", post(doctor::apply_fix))
         .route("/kiln/models", get(kiln_models))
         .route("/kiln/metrics", get(kiln_metrics))
         .route("/kiln/cache", get(kiln_cache_list).delete(kiln_cache_clear))
         .route("/kiln/stop", post(kiln_stop))
         .route("/kiln/stop-all", post(kiln_stop_all))
-        .route("/kiln/warm", post(kiln_warm))
+        .route("/kiln/warm", post(kiln_warm));
+
+    #[cfg(feature = "studio")]
+    let app = base
+        // Built-in modular Kiln Studio Web UI (embedded via include_str! in web_assets.rs)
+        .merge(web_assets::routes())
+        .route("/kiln/system", get(doctor::system_info))
+        .route("/kiln/doctor", get(doctor::run_doctor))
+        .route("/kiln/doctor/fix", post(doctor::apply_fix))
         .route(
             "/kiln/chats",
             get(agents_api::list_chats).put(agents_api::save_chats),
@@ -320,7 +312,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         // Native Model Context Protocol (MCP) Streamable HTTP Server
         .route("/mcp", post(mcp::handle_mcp))
-        // Local Knowledge Base (BM25 RAG) & Live Web Search Grounding
+        // Local Knowledge Base (BM25 RAG), Live Web Search & Autonomous Deep Research
         .route(
             "/kiln/kb",
             get(rag_api::list_collections).post(rag_api::create_collection),
@@ -338,10 +330,17 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/kb/{id}/url", post(rag_api::ingest_url))
         .route("/kiln/web/search", post(rag_api::web_search_endpoint))
         .route("/kiln/news/search", post(rag_api::news_search_endpoint))
-        .route("/kiln/research", post(research::run_deep_research))
-        .layer(middleware::from_fn(cors_middleware))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
-        .with_state(state)
+        .route("/kiln/research", post(research::run_deep_research));
+
+    #[cfg(not(feature = "studio"))]
+    let app = base;
+
+    app.layer(middleware::from_fn_with_state(
+        state.clone(),
+        security::security_middleware,
+    ))
+    .layer(DefaultBodyLimit::max(MAX_BODY))
+    .with_state(state)
 }
 
 /// OpenAI-style error body.
@@ -453,10 +452,13 @@ async fn proxy(
             format!("model '{name}' not found; see GET /v1/models"),
         );
     };
+    #[cfg(feature = "studio")]
     if let Some(agent) = &resolved_agent {
         agents_api::apply_agent_to_openai_req(&mut req, agent, &model.name);
         agents_api::inject_kb_context_for_agent(&st.kb, &mut req, agent);
     }
+    #[cfg(not(feature = "studio"))]
+    let _ = &resolved_agent;
     let stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let lease = match st.sup.acquire(&model).await {
         Ok(l) => l,
@@ -727,8 +729,65 @@ async fn kiln_models(State(st): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn kiln_metrics(State(st): State<Arc<AppState>>) -> Json<Value> {
-    let reqs: Vec<RequestRecord> = st.history.lock().unwrap().iter().cloned().collect();
+    let reqs: Vec<RequestRecord> = st
+        .history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
     Json(json!({"requests": reqs}))
+}
+
+/// `GET /metrics` — Prometheus text exposition format (`text/plain; version=0.0.4`).
+async fn prometheus_metrics(State(st): State<Arc<AppState>>) -> Response {
+    let backends = st.sup.status().await;
+    let rss_total: u64 = backends.iter().filter_map(|b| b.rss_bytes).sum();
+    let mut out = String::with_capacity(1024);
+    out.push_str(
+        "# HELP kiln_up Whether Kiln server is running.\n# TYPE kiln_up gauge\nkiln_up 1\n",
+    );
+    out.push_str(&format!(
+        "# HELP kiln_uptime_seconds Server uptime in seconds.\n# TYPE kiln_uptime_seconds counter\nkiln_uptime_seconds {}\n",
+        st.started.elapsed().as_secs()
+    ));
+    out.push_str(&format!(
+        "# HELP kiln_loaded_models Number of currently loaded model backends.\n# TYPE kiln_loaded_models gauge\nkiln_loaded_models {}\n",
+        backends.len()
+    ));
+    out.push_str(&format!(
+        "# HELP kiln_memory_rss_bytes Total resident memory of loaded backends.\n# TYPE kiln_memory_rss_bytes gauge\nkiln_memory_rss_bytes {}\n",
+        rss_total
+    ));
+    out.push_str(&format!(
+        "# HELP kiln_memory_budget_bytes Configured memory budget in bytes.\n# TYPE kiln_memory_budget_bytes gauge\nkiln_memory_budget_bytes {}\n",
+        st.sup.budget()
+    ));
+    for b in &backends {
+        let lbl = b.model.replace('\\', "\\\\").replace('"', "\\\"");
+        out.push_str(&format!(
+            "kiln_model_prompt_tokens_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_cached_tokens_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_completion_tokens_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_cache_hit_ratio{{model=\"{lbl}\"}} {:.4}\n\
+             kiln_model_avg_decode_tps{{model=\"{lbl}\"}} {:.2}\n\
+             kiln_model_inflight_requests{{model=\"{lbl}\"}} {}\n",
+            b.telemetry.prompt_tokens,
+            b.telemetry.cached_tokens,
+            b.telemetry.completion_tokens,
+            b.telemetry.cache_hit_rate,
+            b.telemetry.avg_decode_tps,
+            b.inflight,
+        ));
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )
+        .body(Body::from(out))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 async fn kiln_cache_list(State(st): State<Arc<AppState>>) -> Json<Value> {

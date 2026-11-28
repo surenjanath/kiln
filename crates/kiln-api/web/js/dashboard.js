@@ -47,6 +47,9 @@ async function loadModels() {
   if ($('#pref-preload-default') && Array.isArray(cfgRes?.config?.server?.preload)) {
     $('#pref-preload-default').checked = cfgRes.config.server.preload.length > 0 || !cfgDef;
   }
+  if ($('#pref-allow-shell')) {
+    $('#pref-allow-shell').checked = Boolean(cfgRes?.config?.server?.allow_shell_exec);
+  }
   if (typeof updateSwarmHint === 'function') updateSwarmHint();
   updateModelMeta();
   populateArenaSelectors();
@@ -73,6 +76,21 @@ $('#btn-pref-save-default').onclick = () => {
   const name = $('#pref-default-model')?.value;
   if (name) saveDefaultModel(name, $('#pref-preload-default')?.checked !== false);
 };
+$('#pref-allow-shell')?.addEventListener('change', async (e) => {
+  const enabled = Boolean(e.target.checked);
+  try {
+    const r = await fetch(originUrl + '/kiln/config/server', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ allow_shell_exec: enabled }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    showToast(enabled ? 'Sandbox shell execution enabled (macOS Seatbelt jailed)' : 'Sandbox shell execution disabled', 'ok');
+  } catch (err) {
+    e.target.checked = !enabled;
+    showToast('Failed to update shell exec setting: ' + err.message, 'err');
+  }
+});
 
 $('#btn-warm').onclick = async () => {
   const name = $('#model-select').value; if (!name) return;
@@ -268,11 +286,14 @@ $('#btn-copy-mcp-cfg')?.addEventListener('click', () => {
       kiln: {
         url: `${originUrl}/mcp`,
         transport: 'streamable-http',
+        headers: {
+          Authorization: `Bearer ${KILN_AUTH_TOKEN || '<token from ~/.config/kiln/token>'}`,
+        },
       },
     },
   }, null, 2);
   navigator.clipboard.writeText(cfg);
-  showToast('Copied MCP Server config JSON to clipboard!', 'ok');
+  showToast('Copied authenticated MCP Server config JSON!', 'ok');
 });
 
 // Per-Model Tuner & Live Auto-Benchmark

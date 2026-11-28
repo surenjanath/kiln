@@ -353,10 +353,10 @@ fn apply_ollama_format(fmt: Option<&Value>, out: &mut Map<String, Value>) {
         Some(Value::String(s)) if s == "json" => {
             out.insert("response_format".into(), json!({"type": "json_object"}));
         }
-        Some(Value::Object(_)) => {
+        Some(obj @ Value::Object(_)) => {
             out.insert(
                 "response_format".into(),
-                json!({"type": "json_schema", "json_schema": {"name": "ollama_schema", "schema": fmt.unwrap()}}),
+                json!({"type": "json_schema", "json_schema": {"name": "ollama_schema", "schema": obj}}),
             );
         }
         _ => {}

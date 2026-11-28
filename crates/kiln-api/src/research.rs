@@ -679,5 +679,5 @@ pub async fn run_deep_research(
         .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from_stream(stream))
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }

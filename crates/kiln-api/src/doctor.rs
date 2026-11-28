@@ -196,13 +196,29 @@ pub async fn run_doctor(State(st): State<Arc<AppState>>) -> Json<Value> {
         .copied()
         .filter(|f| !st.sup.llama.supports(f))
         .collect();
-    if missing_flags.is_empty() {
+    let build_num = kiln_core::supervisor::parse_llama_build(&st.sup.llama.version);
+    let min_build = kiln_core::supervisor::MIN_LLAMA_BUILD;
+    let too_old = build_num.is_some_and(|b| b < min_build);
+    if too_old {
+        checks.push(check_row(
+            "llama_server",
+            "llama.cpp (llama-server)",
+            "fail",
+            format!(
+                "v{} (build {}) is below minimum required build {min_build} — upgrade llama.cpp",
+                st.sup.llama.version,
+                build_num.unwrap_or(0)
+            ),
+            brew.as_ref()
+                .map(|_| ("upgrade_llama_cpp", "Upgrade via Homebrew")),
+        ));
+    } else if missing_flags.is_empty() {
         checks.push(check_row(
             "llama_server",
             "llama.cpp (llama-server)",
             "ok",
             format!(
-                "{} · v{} · all {} fast-agent flags supported",
+                "{} · v{} (min build {min_build}) · all {} fast-agent flags supported",
                 st.sup.llama.path.display(),
                 st.sup.llama.version,
                 required_flags.len()
@@ -213,9 +229,9 @@ pub async fn run_doctor(State(st): State<Arc<AppState>>) -> Json<Value> {
         checks.push(check_row(
             "llama_server",
             "llama.cpp (llama-server)",
-            "warn",
+            "fail",
             format!(
-                "v{} missing {} flags: {}",
+                "v{} missing {} required flags: {}",
                 st.sup.llama.version,
                 missing_flags.len(),
                 missing_flags.join(", ")

@@ -441,12 +441,15 @@ pub async fn run_tool(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -
     Json(json!({ "name": name, "output": output })).into_response()
 }
 
+static CHATS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn chats_store_path() -> std::path::PathBuf {
     home_dir().join(".config/kiln/chats.json")
 }
 
 /// `GET /kiln/chats` — load persistent server-side Chat history from `~/.config/kiln/chats.json`.
 pub async fn list_chats() -> Json<Value> {
+    let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = chats_store_path();
     let chats: Value = std::fs::read_to_string(&path)
         .ok()
@@ -456,7 +459,7 @@ pub async fn list_chats() -> Json<Value> {
     Json(json!({ "path": path, "chats": chats }))
 }
 
-/// `PUT /kiln/chats` — persist Chat history atomically to `~/.config/kiln/chats.json`.
+/// `PUT /kiln/chats` — persist Chat history atomically with locking to `~/.config/kiln/chats.json`.
 pub async fn save_chats(Json(body): Json<Value>) -> Response {
     let Some(arr) = body.get("chats").and_then(Value::as_array) else {
         return oai_error(
@@ -483,6 +486,7 @@ pub async fn save_chats(Json(body): Json<Value>) -> Response {
             "chats payload exceeds 12 MiB",
         );
     }
+    let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = chats_store_path();
     if let Some(p) = path.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -543,21 +547,25 @@ pub async fn update_model_config(
 pub struct ServerConfigReq {
     pub default_model: Option<String>,
     pub preload_default: Option<bool>,
+    pub allow_shell_exec: Option<bool>,
 }
 
-/// `PUT /kiln/config/server` — set the user's persistent default model (and optional startup preload) in `kiln.toml`.
+/// `PUT /kiln/config/server` — set persistent server settings (`default_model`, `preload`, `allow_shell_exec`) in `kiln.toml`.
 pub async fn update_server_config(
     State(st): State<Arc<AppState>>,
     Json(req): Json<ServerConfigReq>,
 ) -> Response {
-    let cfg = st
-        .sup
-        .set_server_defaults(req.default_model.clone(), req.preload_default);
+    let cfg = st.sup.set_server_defaults(
+        req.default_model.clone(),
+        req.preload_default,
+        req.allow_shell_exec,
+    );
     let path = Config::default_path(&home_dir());
     let saved = cfg.save(&path).is_ok();
     Json(json!({
         "default_model": cfg.server.default_model,
         "preload": cfg.server.preload,
+        "allow_shell_exec": cfg.server.allow_shell_exec,
         "saved": saved,
         "path": path,
         "config": cfg,

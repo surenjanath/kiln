@@ -79,7 +79,41 @@ jobs:
           KILN_BINARY="$PWD/kiln-universal" \
           KILN_MENUBAR_BINARY="$PWD/KilnMenuBar-universal" \
             ./scripts/build-macos-app.sh dist
-          ditto -c -k --keepParent dist/Kiln.app "Kiln-$v-macos-universal.zip"
+      - name: Code-sign & Notarize Kiln.app (when Apple Developer secrets are configured)
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "Importing Developer ID certificate for hardened runtime signing..."
+            KEYCHAIN="$RUNNER_TEMP/kiln-signing.keychain-db"
+            security create-keychain -p "kiln-ci" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "kiln-ci" "$KEYCHAIN"
+            echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security list-keychain -d user -s "$KEYCHAIN"
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" dist/Kiln.app
+            codesign --verify --deep --strict dist/Kiln.app
+            ditto -c -k --keepParent dist/Kiln.app "Kiln-$v-macos-universal.zip"
+            if [ -n "$APPLE_NOTARY_APPLE_ID" ] && [ -n "$APPLE_NOTARY_TEAM_ID" ] && [ -n "$APPLE_NOTARY_PASSWORD" ]; then
+              echo "Submitting Kiln.app for Apple notarization..."
+              xcrun notarytool submit "Kiln-$v-macos-universal.zip" \
+                --apple-id "$APPLE_NOTARY_APPLE_ID" \
+                --team-id "$APPLE_NOTARY_TEAM_ID" \
+                --password "$APPLE_NOTARY_PASSWORD" --wait
+              xcrun stapler staple dist/Kiln.app
+              ditto -c -k --keepParent dist/Kiln.app "Kiln-$v-macos-universal.zip"
+            fi
+          else
+            echo "Apple Developer signing secrets not set — packaging ad-hoc signed Kiln.app."
+            ditto -c -k --keepParent dist/Kiln.app "Kiln-$v-macos-universal.zip"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: macos
