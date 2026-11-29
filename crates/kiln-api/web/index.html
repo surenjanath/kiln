@@ -27,7 +27,7 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.18.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.18.1</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
@@ -460,9 +460,15 @@
                 <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
               </select>
             </label>
-            <label class="row" style="font-size:12.5px" title="Max Plan → Execute → Verify → Critique → Replan rounds (auto-stops once all checks pass)">Rounds
-              <select class="input" id="swarm-max-rounds" style="width:62px;font-family:var(--mono)">
-                <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+            <label class="row" style="font-size:12.5px" title="Max Plan → Execute → Verify → Critique → Replan rounds (auto-stops once all checks pass; pivots strategy automatically if an approach stalls)">Rounds
+              <select class="input" id="swarm-max-rounds" style="width:128px;font-family:var(--mono)">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="25">∞ Until Solved (25)</option>
+                <option value="50">∞ Deep Solve (50)</option>
               </select>
             </label>
             <label class="row" style="font-size:12.5px" title="Max tool-calling turns per worker">Depth
@@ -473,6 +479,7 @@
               </select>
             </label>
             <label class="toggle" style="font-size:12.5px" title="Gives workers an isolated workspace to write files, run commands/tests, and preview websites live"><input type="checkbox" id="swarm-sandbox-mode" checked> 🧪 Code Sandbox &amp; Tests</label>
+            <label class="toggle" style="font-size:12.5px" title="Enable deep reasoning (<think>) for hard math proofs and logic problems"><input type="checkbox" id="swarm-think"> 🧠 Deep Think</label>
             <label class="toggle" style="font-size:12.5px" title="Pause before repair rounds for your review, steering, or explicit approval"><input type="checkbox" id="swarm-checkpoint"> ✋ Checkpoint Gate</label>
             <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Report</label>
           </div>

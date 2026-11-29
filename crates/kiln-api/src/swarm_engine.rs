@@ -123,6 +123,8 @@ pub struct SwarmRun {
     pub sandbox_enabled: bool,
     pub synthesize: bool,
     pub require_checkpoint_approval: bool,
+    #[serde(default)]
+    pub think: bool,
     pub created_at: u64,
     pub updated_at: u64,
     pub elapsed_ms: u64,
@@ -305,6 +307,33 @@ impl SwarmManager {
         }
     }
 
+    /// Broadcast a high-frequency SSE progress tick without filling `run.events` or rewriting disk.
+    fn emit_ephemeral(
+        &self,
+        id: &str,
+        kind: &str,
+        round: u32,
+        message: impl Into<String>,
+        data: Value,
+    ) {
+        let ev = SwarmEvent {
+            ts: now_secs(),
+            kind: kind.to_string(),
+            round,
+            message: message.into(),
+            data,
+        };
+        if let Some(ctrl) = self
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+        {
+            let _ = ctrl.tx.send(ev);
+        }
+    }
+
     fn add_blackboard(&self, id: &str, round: u32, author: &str, kind: &str, content: String) {
         let trimmed = content.trim();
         if trimmed.is_empty() {
@@ -373,6 +402,54 @@ pub fn schedule_dag_waves(specs: &[SwarmWorkerSpec]) -> Vec<Vec<usize>> {
     waves
 }
 
+/// Best-effort JSON object parser that also recovers plans truncated near the closing braces.
+fn parse_json_object_lenient(s: &str) -> Option<Value> {
+    let start = s.find('{')?;
+    if let Some(end) = s.rfind('}') {
+        if end > start {
+            if let Ok(v) = serde_json::from_str::<Value>(&s[start..=end]) {
+                return Some(v);
+            }
+        }
+    }
+    let slice = s[start..].trim_end();
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut stack: Vec<char> = Vec::new();
+    for ch in slice.chars() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+        } else {
+            match ch {
+                '"' => in_str = true,
+                '{' => stack.push('}'),
+                '[' => stack.push(']'),
+                '}' | ']' => {
+                    let _ = stack.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut candidate = slice.trim_end_matches(',').to_string();
+    if in_str {
+        if escaped {
+            candidate.pop();
+        }
+        candidate.push('"');
+    }
+    while let Some(closer) = stack.pop() {
+        candidate.push(closer);
+    }
+    serde_json::from_str::<Value>(&candidate).ok()
+}
+
 /// Parse Orchestrator JSON plan containing `contract`, `criteria`, and `workers` (with optional `depends_on`).
 pub fn parse_orchestrator_plan(
     raw: &str,
@@ -380,15 +457,7 @@ pub fn parse_orchestrator_plan(
     max_w: usize,
     sandbox_on: bool,
 ) -> (String, Vec<GoalCriterion>, Vec<SwarmWorkerSpec>) {
-    let extract_obj = |s: &str| -> Option<Value> {
-        let start = s.find('{')?;
-        let end = s.rfind('}')?;
-        (end > start)
-            .then(|| serde_json::from_str::<Value>(&s[start..=end]).ok())
-            .flatten()
-    };
-
-    if let Some(v) = extract_obj(raw) {
+    if let Some(v) = parse_json_object_lenient(raw) {
         if let Some(arr) = v.get("workers").and_then(Value::as_array) {
             if !arr.is_empty() {
                 let contract = v
@@ -479,27 +548,28 @@ pub fn parse_orchestrator_plan(
     }
 
     // Fallback structured plan if the model didn't return valid JSON.
+    // Maximize parallelism: Wave 1 runs two independent tracks in parallel!
     let roles: Vec<(&str, Vec<usize>, String)> = if sandbox_on {
         vec![
             (
-                "Discovery & Design",
+                "Core Module Engineer",
                 vec![],
-                format!("Inspect workspace, design interfaces, and post key facts to the blackboard for: {task}"),
+                format!("Implement the foundational core module(s) cleanly in the sandbox and post exported API/schemas to the blackboard for: {task}"),
             ),
             (
-                "Core Implementation",
-                vec![0],
-                format!("Implement the main code/script cleanly in the sandbox using blackboard facts for: {task}"),
+                "Storage & Support Engineer",
+                vec![],
+                format!("Implement supporting/storage/helper module(s) cleanly in the sandbox and post exported API/schemas to the blackboard for: {task}"),
             ),
             (
-                "Tests & Edge Cases",
-                vec![1],
-                format!("Write automated tests verifying edge cases and run verification for: {task}"),
+                "Integration Engineer",
+                vec![0, 1],
+                format!("Read the modules & blackboard schemas from Wave 1, wire integration/execution cleanly, and verify syntax for: {task}"),
             ),
             (
-                "Verification Lead",
-                vec![1, 2],
-                format!("Run verify_sandbox and confirm every goal criterion passes for: {task}"),
+                "QA & Test Engineer",
+                vec![2],
+                format!("Write a comprehensive automated test suite covering all requirements and edge cases, run it with run_command and verify_sandbox for: {task}"),
             ),
         ]
     } else {
@@ -510,18 +580,18 @@ pub fn parse_orchestrator_plan(
                 format!("Analyze core concepts and post key facts to the blackboard for: {task}"),
             ),
             (
-                "Architect",
-                vec![0],
-                format!("Design a concrete architecture and solution for: {task}"),
+                "Systems Architect",
+                vec![],
+                format!("Design the concrete architecture and data structures for: {task}"),
             ),
             (
                 "Edge-Case Reviewer",
-                vec![1],
+                vec![0, 1],
                 format!("Identify risks, failure modes, and improvements for: {task}"),
             ),
             (
                 "Verification Lead",
-                vec![1, 2],
+                vec![2],
                 format!("Check completeness against all requirements for: {task}"),
             ),
         ]
@@ -623,6 +693,8 @@ pub struct CreateSwarmRunReq {
     pub synthesize: bool,
     #[serde(default)]
     pub require_checkpoint_approval: bool,
+    #[serde(default)]
+    pub think: bool,
 }
 
 fn default_true() -> bool {
@@ -661,7 +733,7 @@ pub async fn create_swarm_run(
         .unwrap_or_else(|| orch_route.model.name.clone());
 
     let max_workers = req.max_workers.unwrap_or(4).clamp(1, 4);
-    let max_rounds = req.max_rounds.unwrap_or(3).clamp(1, 5);
+    let max_rounds = req.max_rounds.unwrap_or(3).clamp(1, 50);
     let depth = req.depth.unwrap_or(6).clamp(2, 12);
 
     let (sandbox_id, sandbox_path, sandbox_preview_url) = if req.sandbox_enabled {
@@ -693,6 +765,7 @@ pub async fn create_swarm_run(
         sandbox_enabled: req.sandbox_enabled,
         synthesize: req.synthesize,
         require_checkpoint_approval: req.require_checkpoint_approval,
+        think: req.think,
         created_at: ts,
         updated_at: ts,
         elapsed_ms: 0,
@@ -775,19 +848,24 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
         );
     }
 
-    // 2. PHASE 1: ORCHESTRATOR PLANNING (with explicit criteria + DAG dependencies!)
+    // 2. PHASE 1: ORCHESTRATOR PLANNING (JSON mode + ThinkMode::Off for fast, reliable DAG plans!)
     let plan_prompt = build_plan_prompt(&init, &ext_mcp_tools);
     let plan_raw = match call_llm_simple(
         &st,
         &init.orch_model,
-        "You are a concise lead Orchestrator. Output strictly valid JSON with contract, criteria, and workers (including depends_on indices).",
+        "You are a fast, decisive lead Software Architect & Orchestrator. Output strictly valid, CONCISE JSON with exact shared interface contracts, machine-checkable criteria, and parallel-first DAG workers (depends_on indices).",
         &plan_prompt,
-        900,
+        3200,
+        true,
+        &ctrl,
     )
     .await
     {
         Ok((text, toks)) => {
-            st.swarms.update(&run_id, |r| r.total_tokens += toks);
+            st.swarms.update(&run_id, |r| {
+                r.total_tokens += toks;
+                r.elapsed_ms = t_start.elapsed().as_millis() as u64;
+            });
             text
         }
         Err(e) => {
@@ -832,6 +910,22 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
     );
 
     let mut prev_fail_fingerprint: Option<String> = None;
+    let mut pivot_count: u32 = 0;
+    // Track all planned non-empty owned_files across the run so Verifier NEVER falsely passes
+    // when a downstream module or test suite wasn't written yet!
+    let expected_owned_files: Vec<String> = {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for sp in &current_specs {
+            for f in &sp.owned_files {
+                let clean = f.trim().trim_start_matches("sandbox/").to_string();
+                if !clean.is_empty() && seen.insert(clean.clone()) {
+                    out.push(clean);
+                }
+            }
+        }
+        out
+    };
 
     // 3. MULTI-ROUND ITERATIVE LOOP: DAG Waves -> Verify -> Critique -> Replan Repair!
     for round in 1..=init.max_rounds {
@@ -858,7 +952,7 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
                     SwarmWorkerState {
                         id: sp.id,
                         round,
-                        wave: wave_idx + 1,
+                        wave: wave_idx,
                         role: sp.role.clone(),
                         owned_files: sp.owned_files.clone(),
                         depends_on: sp.depends_on.clone(),
@@ -915,7 +1009,7 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
                 let ctrl_w = ctrl.clone();
                 let mcp_w = ext_mcp_tools.clone();
                 handles.push(tokio::spawn(async move {
-                    run_worker_agent(st_w, id_w, round, spec, ctrl_w, mcp_w).await;
+                    run_worker_agent(st_w, id_w, round, spec, ctrl_w, mcp_w, t_start).await;
                 }));
             }
             for h in handles {
@@ -959,9 +1053,48 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
                 format!("Round {round}: running automated sandbox verification"),
                 json!({}),
             );
-            if let Ok(v) =
+            if let Ok(mut v) =
                 sandbox::execute_tool_in_sandbox(&st, sb_id, "verify_sandbox", json!({})).await
             {
+                // Enforce planned deliverable completeness: never mark a round PASS if any
+                // planned `owned_file` (e.g. executor.mjs or test_db.mjs) is missing!
+                if !expected_owned_files.is_empty() {
+                    if let Ok(fl) =
+                        sandbox::execute_tool_in_sandbox(&st, sb_id, "list_files", json!({})).await
+                    {
+                        let existing: HashSet<String> = fl
+                            .get("files")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|f| {
+                                        f.get("path").and_then(Value::as_str).map(String::from)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let missing: Vec<String> = expected_owned_files
+                            .iter()
+                            .filter(|f| !existing.contains(*f))
+                            .cloned()
+                            .collect();
+                        if let Some(arr) = v.get_mut("checks").and_then(Value::as_array_mut) {
+                            if missing.is_empty() {
+                                arr.push(json!({
+                                    "name": "Planned deliverables",
+                                    "ok": true,
+                                    "detail": format!("All {} planned file(s) present: {}", expected_owned_files.len(), expected_owned_files.join(", "))
+                                }));
+                            } else {
+                                arr.push(json!({
+                                    "name": "Planned deliverables",
+                                    "ok": false,
+                                    "detail": format!("Missing planned file(s): {} (present: {})", missing.join(", "), existing.into_iter().collect::<Vec<_>>().join(", "))
+                                }));
+                            }
+                        }
+                    }
+                }
                 let (passed, failed, fp) = verify_failure_fingerprint(&v);
                 all_passed = failed == 0;
                 let checks = v
@@ -1008,23 +1141,64 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
                     json!(summary),
                 );
 
-                // Anti-loop stuck detector: if two consecutive rounds hit the exact same failure fingerprint!
+                // Anti-loop with Automatic Strategy Pivots ("Until Solved" mode):
+                // If two consecutive rounds hit the exact same failure fingerprint, force up to 3
+                // distinct Strategy Pivots before halting as `stuck`!
+                let mut pivot_directive = String::new();
                 if !all_passed && prev_fail_fingerprint.as_deref() == Some(fp.as_str()) {
-                    let msg = format!(
-                        "Stuck detected in Round {round}: repeated identical verification failures ({fp}). Steer or supply guidance to continue."
-                    );
-                    st.swarms
-                        .add_blackboard(&run_id, round, "Verifier", "blocker", msg.clone());
-                    st.swarms.update(&run_id, |r| {
-                        r.status = "stuck".into();
-                        r.stuck_reason = Some(msg.clone());
-                    });
-                    st.swarms
-                        .emit(&run_id, "stuck", round, msg, json!({"fingerprint": fp}));
-                    break;
+                    if pivot_count < 3 && round < init.max_rounds {
+                        pivot_count += 1;
+                        prev_fail_fingerprint = None;
+                        let pmsg = format!(
+                            "STRATEGY PIVOT #{pivot_count} in Round {round}: repeated identical failure ({fp}). Abandon the current approach and plan a genuinely DIFFERENT mathematical/algorithmic strategy!"
+                        );
+                        st.swarms.add_blackboard(
+                            &run_id,
+                            round,
+                            "Orchestrator",
+                            "critique",
+                            pmsg.clone(),
+                        );
+                        st.swarms.emit(
+                            &run_id,
+                            "pivot",
+                            round,
+                            pmsg.clone(),
+                            json!({"pivot": pivot_count, "fingerprint": fp}),
+                        );
+                        pivot_directive = pmsg;
+                    } else {
+                        let msg = format!(
+                            "Stuck detected in Round {round} after {pivot_count} strategy pivot(s): repeated identical verification failures ({fp}). Steer or supply guidance to continue."
+                        );
+                        st.swarms.add_blackboard(
+                            &run_id,
+                            round,
+                            "Verifier",
+                            "blocker",
+                            msg.clone(),
+                        );
+                        st.swarms.update(&run_id, |r| {
+                            r.status = "stuck".into();
+                            r.stuck_reason = Some(msg.clone());
+                        });
+                        st.swarms
+                            .emit(&run_id, "stuck", round, msg, json!({"fingerprint": fp}));
+                        break;
+                    }
                 }
                 if !all_passed {
-                    prev_fail_fingerprint = Some(fp);
+                    if pivot_directive.is_empty() {
+                        prev_fail_fingerprint = Some(fp);
+                    }
+                    let fail_lines: String = verify_detail_text.chars().take(1800).collect();
+                    st.swarms.add_blackboard(
+                        &run_id,
+                        round,
+                        "Verifier",
+                        "blocker",
+                        format!("Round {round} verification failed ({passed} passed, {failed} failed):\n{fail_lines}"),
+                    );
                 }
             }
         } else {
@@ -1094,12 +1268,17 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
             &init.orch_model,
             "You are a precision debugging Orchestrator. Output strictly valid JSON only.",
             &repair_prompt,
-            700,
+            1800,
+            true,
+            &ctrl,
         )
         .await
         {
             Ok((repair_raw, toks)) => {
-                st.swarms.update(&run_id, |r| r.total_tokens += toks);
+                st.swarms.update(&run_id, |r| {
+                    r.total_tokens += toks;
+                    r.elapsed_ms = t_start.elapsed().as_millis() as u64;
+                });
                 let (rep_contract, _, rep_specs) = parse_orchestrator_plan(
                     &repair_raw,
                     &format!("Fix verification failures:\n{verify_detail_text}"),
@@ -1142,13 +1321,16 @@ async fn execute_swarm_run(st: Arc<AppState>, run_id: String, ctrl: Arc<RunContr
             &init.orch_model,
             "You are a concise technical editor. Synthesize the Swarm's verified results, created files, test outcomes, and blackboard facts into a crisp Markdown report.",
             &synth_input,
-            1400,
+            2048,
+            false,
+            &ctrl,
         )
         .await
         {
             st.swarms.update(&run_id, |r| {
                 r.final_markdown = md;
                 r.total_tokens += toks;
+                r.elapsed_ms = t_start.elapsed().as_millis() as u64;
             });
         }
     }
@@ -1208,7 +1390,7 @@ fn build_plan_prompt(run: &SwarmRun, ext_tools: &[ExternalMcpTool]) -> String {
             "Coordinate up to {} specialist workers for this task (up to {} iterative rounds).",
             run.max_workers, run.max_rounds
         ),
-        "Define explicit machine-checkable completion criteria, and use `depends_on` (0-based worker indices) when one worker should wait for another worker's blackboard findings or files.".into(),
+        "PARALLEL DAG ARCHITECTURE RULES:\n- Define exact filenames, exported functions/classes, and shared data/AST schemas right inside `contract` (keep `contract` crisp, <=150 words) so independent foundation modules run IN PARALLEL in Wave 1 (`depends_on: []`).\n- Do NOT waste Wave 1 on a pure 'Discovery' worker when requirements are already specified — put real code/module builders in Wave 1 (`depends_on: []`), integration workers in Wave 2 (`depends_on: [0, 1]`), and test/verification workers in Wave 3 (`depends_on: [2]`).\n- Give each worker non-overlapping `owned_files`, 4-6 concise `criteria`, and short actionable `subtask` strings (2-3 sentences max per worker).".into(),
     ];
     if run.sandbox_enabled {
         parts.push("Workers have an isolated code/file sandbox (write_file, patch_file, read_file, list_files, run_command, verify_sandbox) plus post_blackboard and request_human_input.".into());
@@ -1223,7 +1405,7 @@ fn build_plan_prompt(run: &SwarmRun, ext_tools: &[ExternalMcpTool]) -> String {
             names.join(", ")
         ));
     }
-    parts.push(r#"Return ONLY valid JSON: {"contract":"shared plan","criteria":["checkable criterion 1","criterion 2"],"workers":[{"role":"2-4 words","owned_files":[],"depends_on":[],"subtask":"clear actionable instruction"}]}"#.into());
+    parts.push(r#"Return ONLY valid JSON: {"contract":"exact shared filenames, exports, and data/AST schemas","criteria":["checkable criterion 1","criterion 2"],"workers":[{"role":"2-4 words","owned_files":["file.mjs"],"depends_on":[],"subtask":"clear actionable instruction"}]}"#.into());
     parts.push(format!("Task:\n{}", run.task));
     parts.join("\n\n")
 }
@@ -1286,6 +1468,7 @@ async fn run_worker_agent(
     spec: SwarmWorkerSpec,
     ctrl: Arc<RunControl>,
     ext_mcp: Vec<ExternalMcpTool>,
+    run_t0: Instant,
 ) {
     let t0 = Instant::now();
     let Some(snap) = st.swarms.get(&run_id) else {
@@ -1295,6 +1478,7 @@ async fn run_worker_agent(
         if let Some(w) = r.workers.iter_mut().find(|x| x.id == spec.id) {
             w.status = "running".into();
         }
+        r.elapsed_ms = run_t0.elapsed().as_millis() as u64;
     });
     st.swarms.emit(
         &run_id,
@@ -1304,11 +1488,42 @@ async fn run_worker_agent(
         json!({"worker_id": spec.id, "role": spec.role}),
     );
 
+    // Pre-fetch current sandbox files so workers never waste a full LLM turn calling `list_files`!
+    let current_files_summary = if let Some(ref sb_id) = snap.sandbox_id {
+        match sandbox::execute_tool_in_sandbox(&st, sb_id, "list_files", json!({})).await {
+            Ok(v) => {
+                let items: Vec<String> = v
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|f| {
+                                let p = f.get("path").and_then(Value::as_str)?;
+                                let sz = f.get("size").and_then(Value::as_u64).unwrap_or(0);
+                                Some(format!("{p} ({sz} B)"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    "(empty workspace)".to_string()
+                } else {
+                    items.join(", ")
+                }
+            }
+            Err(_) => "(unavailable)".to_string(),
+        }
+    } else {
+        "(sandbox disabled)".to_string()
+    };
+
+    // IMPORTANT FOR KV CACHE REUSE: Keep the `system` prompt 100% BYTE-IDENTICAL across all
+    // parallel workers in the same wave! Put worker-specific role/subtask in the `user` message
+    // so Kiln's Radix Prefix Cache & Shared KV Slot Cache reuse the shared prefix across all slots!
     let bb = format_blackboard(&Some(snap.clone()));
     let sys_prompt = format!(
-        "You are Worker {} ({}) in a collaborative multi-agent Swarm.\nShared Contract: {}\n{}\nRules:\n- Post important discoveries, schemas, decisions, or blockers to `post_blackboard` so other workers & repair rounds benefit.\n- If you are genuinely blocked on missing credentials, permissions, or ambiguous user intent, call `request_human_input` once instead of guessing.\n- Keep outputs concise and concrete.",
-        spec.id + 1,
-        spec.role,
+        "=== KILN SWARM SHARED MISSION BRIEF ===\nGoal:\n{}\n\nShared Interface Contract (STRICTLY FOLLOW THIS):\n{}\n\n{}\nExecution Rules:\n- Go STRAIGHT to `write_file` on Turn 1 for your owned file(s) — do NOT waste a turn calling `list_files` (the current file list is provided below).\n- Write complete, clean, idiomatic, COMPACT code (no verbose banner comments or redundant JSDoc; keep modules crisp ~120–240 lines; never prefix paths with 'sandbox/').\n- Before writing code that imports another existing module, call `read_file` ONCE on each needed module (full file content is returned), then immediately write your own file.\n- After creating/updating your file(s), call `post_blackboard` once (`kind: \"schema\"`) with your exact exported API, then stop concisely.\n- If genuinely blocked on missing credentials or ambiguous user intent, call `request_human_input` once.",
+        snap.task,
         snap.contract,
         bb
     );
@@ -1317,8 +1532,8 @@ async fn run_worker_agent(
         json!({
             "role": "user",
             "content": format!(
-                "Goal: {}\nYour Subtask: {}\nOwned files: {:?}",
-                snap.task, spec.subtask, spec.owned_files
+                "You are Worker {} ({}).\nCurrent sandbox files: {}\nOwned files: {:?}\nExecute your assigned subtask now:\n{}",
+                spec.id + 1, spec.role, current_files_summary, spec.owned_files, spec.subtask
             )
         }),
     ];
@@ -1333,7 +1548,28 @@ async fn run_worker_agent(
     let mut last_tps = 0.0f64;
     let mut worker_status = "done";
 
-    for _step in 0..snap.depth {
+    let mut step = 0usize;
+    let max_steps = snap.depth + if spec.owned_files.is_empty() { 0 } else { 2 };
+    while step < max_steps {
+        if step >= snap.depth && (files_written > 0 || spec.owned_files.is_empty()) {
+            break;
+        }
+        if !spec.owned_files.is_empty()
+            && files_written == 0
+            && step >= snap.depth.saturating_sub(2)
+        {
+            let nudge = format!(
+                "URGENT: You have NOT written your assigned owned_files {:?} yet! Stop exploring and call `write_file` NOW to create them cleanly.",
+                spec.owned_files
+            );
+            let already = messages
+                .iter()
+                .any(|m| m.get("content").and_then(Value::as_str) == Some(nudge.as_str()));
+            if !already {
+                messages.push(json!({"role": "user", "content": nudge}));
+            }
+        }
+        step += 1;
         if ctrl.cancel.load(Ordering::Relaxed) {
             worker_status = "error";
             break;
@@ -1353,13 +1589,25 @@ async fn run_worker_agent(
             }
         }
 
+        let live_ctx = LiveProgressCtx {
+            run_id: run_id.clone(),
+            round,
+            worker_id: Some(spec.id),
+            base_tokens: total_toks,
+            worker_t0: t0,
+            run_t0,
+        };
         let resp_val = match call_llm_with_tools(
             &st,
             &snap.worker_model,
             &messages,
             &tools,
             &format!("swarm:{run_id}:w{}", spec.id),
-            1600,
+            6144,
+            false,
+            snap.think,
+            &ctrl,
+            Some(live_ctx),
         )
         .await
         {
@@ -1395,12 +1643,27 @@ async fn run_worker_agent(
         if !content.trim().is_empty() {
             final_output = content.clone();
         }
+        // Persist incremental turn progress immediately so live UI & `kiln top` stay up to date!
+        st.swarms.update(&run_id, |r| {
+            r.total_tokens += en;
+            r.elapsed_ms = run_t0.elapsed().as_millis() as u64;
+            if let Some(w) = r.workers.iter_mut().find(|x| x.id == spec.id) {
+                w.tokens = total_toks;
+                w.cache_pct = last_cache_pct;
+                w.tps = last_tps;
+                w.elapsed_ms = t0.elapsed().as_millis() as u64;
+                if !final_output.is_empty() {
+                    w.output = final_output.clone();
+                }
+            }
+        });
         if tcs.is_empty() {
             break;
         }
 
         messages.push(msg.clone());
         let mut hit_stuck = false;
+        let mut step_cmds = 0usize;
         for tc in tcs {
             let tc_id = tc.get("id").and_then(Value::as_str).unwrap_or("call_1");
             let fn_name = tc
@@ -1444,6 +1707,7 @@ async fn run_worker_agent(
                     if let Some(ref sb_id) = snap.sandbox_id {
                         if sandbox_tool == "run_command" {
                             total_cmds += 1;
+                            step_cmds += 1;
                         } else if matches!(sandbox_tool, "write_file" | "patch_file") {
                             files_written += 1;
                         }
@@ -1464,13 +1728,33 @@ async fn run_worker_agent(
                 }
             };
 
-            // Anti-loop check: detect repeated identical failing tool invocations!
+            // Anti-loop check: detect repeated IDENTICAL failing tool invocations (same tool +
+            // same command/path + same error/stderr head), NOT distinct debugging runs!
             let ok = tool_out.get("ok").and_then(Value::as_bool).unwrap_or(true);
             if !ok {
-                let sig = format!(
-                    "{fn_name}:{}",
-                    tool_out.get("error").and_then(Value::as_str).unwrap_or("")
-                );
+                let target_hint = args
+                    .get("command")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(80)
+                    .collect::<String>();
+                let err_hint = tool_out
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        tool_out
+                            .get("stderr")
+                            .and_then(Value::as_str)
+                            .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
+                    })
+                    .unwrap_or("")
+                    .chars()
+                    .take(100)
+                    .collect::<String>();
+                let sig = format!("{fn_name}:{target_hint}:{err_hint}");
                 let count = repeated_failures.entry(sig.clone()).or_insert(0);
                 *count += 1;
                 if *count >= 3 {
@@ -1486,23 +1770,64 @@ async fn run_worker_agent(
                 }
             }
 
+            let detail_preview = if fn_name == "write_file" || fn_name == "patch_file" {
+                args.get("path")
+                    .and_then(Value::as_str)
+                    .map(|p| format!("file: {p}"))
+                    .unwrap_or_default()
+            } else if fn_name == "run_command" {
+                format!(
+                    "$ {}\n{}",
+                    args.get("command").and_then(Value::as_str).unwrap_or(""),
+                    tool_out
+                        .get("stdout")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .chars()
+                        .take(300)
+                        .collect::<String>()
+                )
+            } else {
+                String::new()
+            };
+
             st.swarms.emit(
                 &run_id,
                 "tool",
                 round,
                 format!(
-                    "{} → {fn_name} ({})",
+                    "{} → {fn_name}{} ({})",
                     spec.role,
+                    args.get("path")
+                        .and_then(Value::as_str)
+                        .map(|p| format!("({p})"))
+                        .unwrap_or_default(),
                     if ok { "ok" } else { "err" }
                 ),
-                json!({"worker_id": spec.id, "tool": fn_name, "ok": ok}),
+                json!({"worker_id": spec.id, "tool": fn_name, "ok": ok, "detail": detail_preview}),
             );
+            // Allow full source reads up to 24 KB so downstream DAG workers read upstream modules
+            // in ONE single turn instead of chunking with head/tail/sed!
+            let max_tool_chars = if fn_name == "read_file" {
+                24_000
+            } else {
+                8_000
+            };
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": tc_id,
-                "content": tool_out.to_string().chars().take(4000).collect::<String>(),
+                "content": tool_out.to_string().chars().take(max_tool_chars).collect::<String>(),
             }));
         }
+        st.swarms.update(&run_id, |r| {
+            r.total_cmds += step_cmds;
+            r.elapsed_ms = run_t0.elapsed().as_millis() as u64;
+            if let Some(w) = r.workers.iter_mut().find(|x| x.id == spec.id) {
+                w.cmds_run = total_cmds;
+                w.files_written = files_written;
+                w.elapsed_ms = t0.elapsed().as_millis() as u64;
+            }
+        });
         if hit_stuck {
             break;
         }
@@ -1510,8 +1835,7 @@ async fn run_worker_agent(
 
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     st.swarms.update(&run_id, |r| {
-        r.total_tokens += total_toks;
-        r.total_cmds += total_cmds;
+        r.elapsed_ms = run_t0.elapsed().as_millis() as u64;
         if let Some(w) = r.workers.iter_mut().find(|x| x.id == spec.id) {
             w.status = worker_status.into();
             w.output = final_output.clone();
@@ -1590,18 +1914,42 @@ fn build_worker_tools(sandbox_on: bool, ext_mcp: &[ExternalMcpTool]) -> Vec<Valu
     tools
 }
 
+#[derive(Clone)]
+struct LiveProgressCtx {
+    run_id: String,
+    round: u32,
+    worker_id: Option<usize>,
+    base_tokens: u64,
+    worker_t0: Instant,
+    run_t0: Instant,
+}
+
 async fn call_llm_simple(
     st: &AppState,
     model_name: &str,
     system: &str,
     user: &str,
     max_tokens: u32,
+    json_mode: bool,
+    ctrl: &RunControl,
 ) -> Result<(String, u64), String> {
     let msgs = vec![
         json!({"role": "system", "content": system}),
         json!({"role": "user", "content": user}),
     ];
-    let v = call_llm_with_tools(st, model_name, &msgs, &[], "swarm:orch", max_tokens).await?;
+    let v = call_llm_with_tools(
+        st,
+        model_name,
+        &msgs,
+        &[],
+        "swarm:orch",
+        max_tokens,
+        json_mode,
+        false,
+        ctrl,
+        None,
+    )
+    .await?;
     let (_, _, en, _, _, _, _) = extract_timings(&v);
     let content = v["choices"][0]["message"]["content"]
         .as_str()
@@ -1610,6 +1958,7 @@ async fn call_llm_simple(
     Ok((content, en))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call_llm_with_tools(
     st: &AppState,
     model_name: &str,
@@ -1617,30 +1966,58 @@ async fn call_llm_with_tools(
     tools: &[Value],
     client_id: &str,
     max_tokens: u32,
+    json_mode: bool,
+    think: bool,
+    ctrl: &RunControl,
+    live: Option<LiveProgressCtx>,
 ) -> Result<Value, String> {
+    let t_req = Instant::now();
     let route = st
         .resolve_routed(model_name, None)
         .await
         .ok_or_else(|| format!("model '{model_name}' not found"))?;
     let model = route.model;
+    let use_stream = model.backend == BackendKind::LlamaCpp;
     let mut body = json!({
         "model": model.name,
         "messages": messages,
-        "temperature": 0.25,
+        "temperature": 0.2,
         "max_tokens": max_tokens.max(256),
-        "stream": false,
+        "stream": use_stream,
     });
+    if use_stream {
+        body["stream_options"] = json!({"include_usage": true});
+    }
+    if json_mode {
+        body["response_format"] = json!({"type": "json_object"});
+    }
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.to_vec());
     }
+    // Disable hidden `<think>` by default for fast crisp coding/JSON, or enable deep reasoning
+    // when the user opts into `think: true` (e.g. hard math proofs & theorem solving).
+    if let Some(obj) = body.as_object_mut() {
+        let mode = if think {
+            crate::think::ThinkMode::On(None)
+        } else {
+            crate::think::ThinkMode::Off
+        };
+        crate::think::apply_to_openai_body(obj, Some(mode));
+    }
+
+    let (prompt_preview, orig_msgs) = crate::traces::summarize_request_prompt(&body);
 
     if model.backend == BackendKind::LlamaCpp {
+        let t_load = Instant::now();
         let lease = st.sup.acquire(&model).await.map_err(|e| format!("{e:#}"))?;
+        let load_ms = t_load.elapsed().as_millis() as u64;
+        let mut slot_id = -1i64;
         let _guard = if let Some(plan) = slot_cache::plan_from_chat(&body) {
             let g = lease
                 .router
                 .prepare_for_client(&st.client, &lease.base_url(), &plan, Some(client_id))
                 .await;
+            slot_id = g.id_slot as i64;
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("id_slot".into(), json!(g.id_slot));
                 obj.insert("cache_prompt".into(), json!(true));
@@ -1649,6 +2026,7 @@ async fn call_llm_with_tools(
         } else {
             None
         };
+
         let resp = st
             .client
             .post(format!("{}/v1/chat/completions", lease.base_url()))
@@ -1659,7 +2037,169 @@ async fn call_llm_with_tools(
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
-        resp.json::<Value>().await.map_err(|e| format!("{e}"))
+
+        // Stream SSE chunks live so we can abort mid-generation on cancel AND emit live tok/s!
+        let mut content = String::new();
+        let mut tc_map: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+        let mut timings_val: Option<Value> = None;
+        let mut streamed_chunks = 0u64;
+        let mut last_tick = Instant::now();
+        let mut byte_buf = String::new();
+        let mut byte_stream = resp.bytes_stream();
+
+        while let Some(chunk_res) = byte_stream.next().await {
+            if ctrl.cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let chunk = chunk_res.map_err(|e| format!("{e}"))?;
+            byte_buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(nl) = byte_buf.find('\n') {
+                let line = byte_buf[..nl].trim().to_string();
+                byte_buf.drain(..=nl);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let Ok(ev) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                if let Some(t) = ev.get("timings") {
+                    timings_val = Some(t.clone());
+                }
+                if let Some(delta) = ev.pointer("/choices/0/delta") {
+                    if let Some(c) = delta.get("content").and_then(Value::as_str) {
+                        content.push_str(c);
+                        streamed_chunks += 1;
+                    }
+                    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                        for tc in tcs {
+                            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let entry = tc_map.entry(idx).or_insert_with(|| {
+                                (format!("call_{idx}"), String::new(), String::new())
+                            });
+                            if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                                if !id.is_empty() {
+                                    entry.0 = id.to_string();
+                                }
+                            }
+                            if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str)
+                            {
+                                entry.1.push_str(name);
+                            }
+                            if let Some(arg) =
+                                tc.pointer("/function/arguments").and_then(Value::as_str)
+                            {
+                                entry.2.push_str(arg);
+                                streamed_chunks += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Emit throttled live progress into SwarmRun + SSE every ~1.2s!
+            if let Some(ref lctx) = live {
+                if last_tick.elapsed() >= Duration::from_millis(1200) && streamed_chunks > 0 {
+                    last_tick = Instant::now();
+                    let sec = t_req.elapsed().as_secs_f64().max(0.05);
+                    let live_tps = streamed_chunks as f64 / sec;
+                    let live_preview = if let Some((_, (_, name, args))) = tc_map.iter().next_back()
+                    {
+                        format!(
+                            "⚡ Streaming `{name}` ({:.1} KB · {:.1} tok/s)…",
+                            args.len() as f64 / 1024.0,
+                            live_tps
+                        )
+                    } else {
+                        content.chars().take(600).collect()
+                    };
+                    st.swarms.update(&lctx.run_id, |r| {
+                        r.elapsed_ms = lctx.run_t0.elapsed().as_millis() as u64;
+                        if let Some(wid) = lctx.worker_id {
+                            if let Some(w) = r.workers.iter_mut().find(|x| x.id == wid) {
+                                w.tokens = lctx.base_tokens + streamed_chunks;
+                                w.tps = live_tps;
+                                w.elapsed_ms = lctx.worker_t0.elapsed().as_millis() as u64;
+                                if !live_preview.is_empty() {
+                                    w.output = live_preview.clone();
+                                }
+                            }
+                        }
+                    });
+                    if let Some(wid) = lctx.worker_id {
+                        st.swarms.emit_ephemeral(
+                            &lctx.run_id,
+                            "worker_progress",
+                            lctx.round,
+                            format!(
+                                "W{} streaming ({} tok · {:.1} tok/s)",
+                                wid + 1,
+                                streamed_chunks,
+                                live_tps
+                            ),
+                            json!({"worker_id": wid, "tokens": streamed_chunks, "tps": live_tps}),
+                        );
+                    }
+                }
+            }
+        }
+
+        let tool_calls: Vec<Value> = tc_map
+            .into_values()
+            .map(|(id, name, arguments)| {
+                json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments}
+                })
+            })
+            .collect();
+        let mut msg = json!({
+            "role": "assistant",
+            "content": content,
+        });
+        if !tool_calls.is_empty() {
+            msg["tool_calls"] = Value::Array(tool_calls);
+        }
+        let mut out = json!({
+            "choices": [{"index": 0, "message": msg}]
+        });
+        if let Some(t) = timings_val {
+            out["timings"] = t;
+        } else {
+            out["timings"] = json!({
+                "predicted_n": streamed_chunks,
+                "predicted_ms": t_req.elapsed().as_secs_f64() * 1000.0,
+            });
+        }
+
+        // Record real telemetry & Live Trace Inspector entry so `kiln top` & Dashboard reflect Swarm speed!
+        let (pn, cn, en, pms, ems, da, dt) = extract_timings(&out);
+        let wall_ms = t_req.elapsed().as_millis() as u64;
+        lease.router.telemetry.record(pn, cn, en, ems, da, dt);
+        st.record_request(&model.name, client_id, slot_id, pn, cn, en, ems, wall_ms);
+        st.traces.record(
+            &model.name,
+            "llama_cpp",
+            client_id,
+            slot_id,
+            None,
+            None,
+            pn,
+            cn,
+            en,
+            load_ms,
+            pms as u64,
+            ems as u64,
+            wall_ms,
+            prompt_preview,
+            crate::traces::summarize_response_body(&out),
+            orig_msgs,
+        );
+        Ok(out)
     } else {
         let resp =
             crate::mlx_remote::forward_openai_non_stream(st, &model, "/v1/chat/completions", &body)
@@ -1667,7 +2207,29 @@ async fn call_llm_with_tools(
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
-        resp.json::<Value>().await.map_err(|e| format!("{e}"))
+        let v = resp.json::<Value>().await.map_err(|e| format!("{e}"))?;
+        let (pn, cn, en, pms, ems, _, _) = extract_timings(&v);
+        let wall_ms = t_req.elapsed().as_millis() as u64;
+        st.record_request(&model.name, client_id, -1, pn, cn, en, ems, wall_ms);
+        st.traces.record(
+            &model.name,
+            crate::mlx_remote::backend_label(model.backend),
+            client_id,
+            -1,
+            None,
+            None,
+            pn,
+            cn,
+            en,
+            0,
+            pms as u64,
+            ems as u64,
+            wall_ms,
+            prompt_preview,
+            crate::traces::summarize_response_body(&v),
+            orig_msgs,
+        );
+        Ok(v)
     }
 }
 
@@ -2032,5 +2594,13 @@ mod tests {
         let (p, f, fp) = verify_failure_fingerprint(&v1);
         assert_eq!((p, f), (1, 1));
         assert!(fp.contains("AssertionError"));
+
+        // Truncated JSON recovery (e.g. cut off mid-string right before closing `"}]}`).
+        let truncated = r#"{"contract":"mini db","criteria":["tests pass"],"workers":[{"role":"Parser","owned_files":["parser.mjs"],"depends_on":[],"subtask":"write parser"},{"role":"Tester","owned_files":["test.mjs"],"depends_on":[0],"subtask":"run tests and exit "#;
+        let (tc, tcrit, tworkers) = parse_orchestrator_plan(truncated, "task", 4, true);
+        assert_eq!(tc, "mini db");
+        assert_eq!(tcrit.len(), 1);
+        assert_eq!(tworkers.len(), 2);
+        assert_eq!(tworkers[1].depends_on, vec![0]);
     }
 }

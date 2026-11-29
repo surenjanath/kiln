@@ -68,9 +68,9 @@ function mapServerPhaseToUi(run) {
   if (st === 'completed') return 'done';
   if (st === 'failed' || st === 'cancelled' || st === 'stuck') return 'error';
   if (ph === 'planning' || st === 'planning') return 'planning';
-  if (ph === 'testing' || st === 'verifying') return 'testing';
+  if (ph === 'testing' || ph === 'verify' || st === 'verifying') return 'testing';
   if (ph === 'synthesizing' || st === 'synthesizing') return 'synthesizing';
-  if (ph === 'working' || st === 'running' || st === 'paused' || st === 'waiting_approval') return 'working';
+  if (ph === 'working' || ph === 'workers' || st === 'running' || st === 'paused' || st === 'waiting_approval') return 'working';
   return 'working';
 }
 
@@ -339,10 +339,11 @@ async function syncServerSwarmRun(run) {
   }
   for (let i = lastRenderedEventCount; i < evs.length; i++) {
     const ev = evs[i];
+    if (ev.kind === 'worker_progress') continue;
     const ok = ev.kind !== 'stuck' && ev.data?.ok !== false;
     appendTerminalEvent({
       actor: `R${ev.round || 1} · ${ev.kind}`,
-      kind: ev.kind === 'tool' || ev.kind === 'verify' ? 'exec' : 'io',
+      kind: ev.kind === 'tool' || ev.kind === 'verify' || ev.kind === 'verify_done' ? 'exec' : 'io',
       title: ev.message,
       ok,
       badge: ev.kind.toUpperCase(),
@@ -443,7 +444,7 @@ function attachToServerRun(runId) {
     es.addEventListener('snapshot', (ev) => {
       try { syncServerSwarmRun(JSON.parse(ev.data)); } catch {}
     });
-    for (const kind of ['phase', 'plan', 'wave', 'worker_start', 'worker_done', 'tool', 'verify', 'blackboard', 'checkpoint', 'stuck', 'done']) {
+    for (const kind of ['phase', 'plan', 'round_start', 'wave', 'worker_start', 'worker_progress', 'worker_done', 'tool', 'verify', 'verify_done', 'replan', 'blackboard', 'checkpoint', 'stuck', 'done']) {
       es.addEventListener(kind, () => triggerSync());
     }
     es.onerror = () => {
@@ -657,11 +658,12 @@ $('#btn-run-swarm').onclick = async () => {
   if (!task || !orchModel) return;
   const workerModel = $('#swarm-worker-model').value || orchModel;
   const maxWorkers = Math.min(4, Math.max(1, parseInt($('#swarm-max-workers').value, 10) || 4));
-  const maxRounds = Math.min(5, Math.max(1, parseInt($('#swarm-max-rounds')?.value || '3', 10) || 3));
+  const maxRounds = Math.min(50, Math.max(1, parseInt($('#swarm-max-rounds')?.value || '3', 10) || 3));
   const depth = Math.min(12, Math.max(2, parseInt($('#swarm-depth')?.value || '6', 10) || 6));
   const synthesize = $('#swarm-synth').checked;
   const sandboxEnabled = $('#swarm-sandbox-mode')?.checked !== false;
   const requireCheckpoint = Boolean($('#swarm-checkpoint')?.checked);
+  const think = Boolean($('#swarm-think')?.checked);
 
   const btn = $('#btn-run-swarm');
   const stopBtn = $('#btn-stop-swarm');
@@ -696,6 +698,7 @@ $('#btn-run-swarm').onclick = async () => {
         sandbox_enabled: sandboxEnabled,
         synthesize,
         require_checkpoint_approval: requireCheckpoint,
+        think,
       }),
     });
     if (!resp.ok) throw new Error(await resp.text());

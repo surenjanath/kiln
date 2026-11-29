@@ -309,16 +309,33 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath, allow_exec: bool)
             n.ends_with(".py") && (n.starts_with("test_") || n.contains("/test_"))
         })
         .collect();
+    let py_verifiers: Vec<&SandboxFileEntry> = files
+        .iter()
+        .filter(|f| {
+            let n = f.path.to_lowercase();
+            let base = n.rsplit('/').next().unwrap_or(&n);
+            n.ends_with(".py")
+                && (base.starts_with("verify_")
+                    || base.starts_with("prove_")
+                    || base.starts_with("solve_")
+                    || base.starts_with("check_"))
+        })
+        .collect();
+    let lean_files: Vec<&SandboxFileEntry> = files.iter().filter(|f| f.ext == "lean").collect();
 
     let mut exec_skipped = false;
     if !allow_exec {
-        if !js_tests.is_empty() || !py_tests.is_empty() {
+        if !js_tests.is_empty()
+            || !py_tests.is_empty()
+            || !py_verifiers.is_empty()
+            || !lean_files.is_empty()
+        {
             exec_skipped = true;
             checks.push(CheckItem {
-                name: "Test script execution".into(),
+                name: "Test & proof script execution".into(),
                 ok: true,
                 detail:
-                    "Skipped executing model-written test scripts (allow_shell_exec is disabled)"
+                    "Skipped executing model-written test/proof scripts (allow_shell_exec is disabled)"
                         .into(),
             });
         }
@@ -374,6 +391,66 @@ pub async fn verify_sandbox(root: &StdPath, env_dir: &StdPath, allow_exec: bool)
                     name: "Python unittest".into(),
                     ok: false,
                     detail: e,
+                }),
+            }
+        }
+
+        for pf in &py_verifiers {
+            match run_program_in_sandbox(root, env_dir, "python3", &[&pf.path], 30, true).await {
+                Ok(out) => {
+                    let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
+                    checks.push(CheckItem {
+                        name: format!("Run {}", pf.path),
+                        ok: out.ok,
+                        detail: if snippet.is_empty() {
+                            format!("exit {} ({}ms)", out.exit_code, out.duration_ms)
+                        } else {
+                            format!(
+                                "exit {} ({}ms): {}",
+                                out.exit_code, out.duration_ms, snippet
+                            )
+                        },
+                    });
+                }
+                Err(e) => checks.push(CheckItem {
+                    name: format!("Run {}", pf.path),
+                    ok: false,
+                    detail: e,
+                }),
+            }
+        }
+
+        for lf in &lean_files {
+            // Static completeness check: a Lean proof containing `sorry` or `admit` is incomplete!
+            let src = std::fs::read_to_string(root.join(&lf.path)).unwrap_or_default();
+            let has_sorry = src
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|tok| matches!(tok, "sorry" | "admit"));
+            if has_sorry {
+                checks.push(CheckItem {
+                    name: format!("Lean proof ({})", lf.path),
+                    ok: false,
+                    detail: "Incomplete proof: contains `sorry` or `admit` placeholder".into(),
+                });
+                continue;
+            }
+            match run_program_in_sandbox(root, env_dir, "lean", &[&lf.path], 45, true).await {
+                Ok(out) => {
+                    let snippet = summarize_test_output(&out.stdout, &out.stderr, out.ok);
+                    checks.push(CheckItem {
+                        name: format!("Lean kernel ({})", lf.path),
+                        ok: out.ok,
+                        detail: if out.ok {
+                            format!("Formal kernel verified cleanly ({}ms)", out.duration_ms)
+                        } else {
+                            format!("exit {}: {}", out.exit_code, snippet)
+                        },
+                    });
+                }
+                Err(e) => checks.push(CheckItem {
+                    name: format!("Lean kernel ({})", lf.path),
+                    ok: false,
+                    detail: format!("lean unavailable or failed: {e}"),
                 }),
             }
         }
