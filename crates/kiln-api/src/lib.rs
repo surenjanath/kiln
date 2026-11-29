@@ -75,6 +75,8 @@ pub struct AppState {
     pub registry: RwLock<Registry>,
     pub agents: AgentStore,
     pub kb: KbStore,
+    pub config_path: std::path::PathBuf,
+    pub chats_path: std::path::PathBuf,
     #[cfg(feature = "studio")]
     pub pulls: hf_pull::PullManager,
     pub auth_token: String,
@@ -87,10 +89,48 @@ pub struct AppState {
 impl AppState {
     pub fn new(sup: Arc<Supervisor>, roots: Roots) -> Arc<AppState> {
         let home = home_dir();
+        Self::new_with_paths(
+            sup,
+            roots,
+            Config::default_path(&home),
+            AgentStore::default_path(&home),
+            home.join(".config/kiln/chats.json"),
+            KbStore::default_dir(&home),
+            Config::auth_token_path(&home),
+        )
+    }
+
+    /// Construct an `AppState` whose persistent config, agents, chats, KB, and auth token
+    /// all live inside `state_dir` (ideal for isolated integration tests and custom profiles).
+    pub fn new_in_dir(
+        sup: Arc<Supervisor>,
+        roots: Roots,
+        state_dir: &std::path::Path,
+    ) -> Arc<AppState> {
+        Self::new_with_paths(
+            sup,
+            roots,
+            state_dir.join("kiln.toml"),
+            state_dir.join("agents.json"),
+            state_dir.join("chats.json"),
+            state_dir.join("kb"),
+            state_dir.join("token"),
+        )
+    }
+
+    fn new_with_paths(
+        sup: Arc<Supervisor>,
+        roots: Roots,
+        config_path: std::path::PathBuf,
+        agents_path: std::path::PathBuf,
+        chats_path: std::path::PathBuf,
+        kb_dir: std::path::PathBuf,
+        token_path: std::path::PathBuf,
+    ) -> Arc<AppState> {
         let registry = Registry::scan(&roots);
-        let agents = AgentStore::new(AgentStore::default_path(&home));
-        let kb = KbStore::new(KbStore::default_dir(&home));
-        let auth_token = security::load_or_create_token(&Config::auth_token_path(&home));
+        let agents = AgentStore::new(agents_path);
+        let kb = KbStore::new(kb_dir);
+        let auth_token = security::load_or_create_token(&token_path);
         let client = reqwest::Client::builder()
             .no_proxy() // backends are on localhost; never route through HTTP(S)_PROXY
             .connect_timeout(Duration::from_secs(5))
@@ -104,6 +144,8 @@ impl AppState {
             registry: RwLock::new(registry),
             agents,
             kb,
+            config_path,
+            chats_path,
             #[cfg(feature = "studio")]
             pulls: hf_pull::PullManager::default(),
             auth_token,

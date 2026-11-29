@@ -52,7 +52,7 @@ async fn end_to_end_openai_and_ollama_dialects_live() {
     let mut cfg = Config::default();
     cfg.server.cache_dir = Some(PathBuf::from(tmp_cache.path()));
     let sup = Supervisor::new(llama, cfg);
-    let state = AppState::new(sup.clone(), roots);
+    let state = AppState::new_in_dir(sup.clone(), roots, &tmp_cache.path().join("state"));
     let auth_token = state.auth_token.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -416,7 +416,7 @@ async fn router_returns_clean_404_for_missing_model() {
         folders: vec![tmp.path().to_path_buf()],
         hf_cache: None,
     };
-    let app = router(AppState::new(sup, roots));
+    let app = router(AppState::new_in_dir(sup, roots, &tmp.path().join("state")));
 
     use tower::ServiceExt;
     let resp = app

@@ -36,7 +36,8 @@ fn test_state_with(
         hf_cache: None,
         folders: vec![],
     };
-    (AppState::new(sup, roots), dir)
+    let state_dir = dir.path().join("state");
+    (AppState::new_in_dir(sup, roots, &state_dir), dir)
 }
 
 fn test_state() -> (std::sync::Arc<AppState>, tempfile::TempDir) {

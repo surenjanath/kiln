@@ -157,7 +157,8 @@ function renderDashboard(st, reqs, cache) {
   const rss = (st.memory_rss_bytes || st.memory_estimated_bytes || 0) / 1e9;
   const budget = (st.memory_budget_bytes || 1) / 1e9;
   $('#d-mem').textContent = rss.toFixed(1) + ' GB';
-  $('#d-mem-sub').textContent = `of ${budget.toFixed(1)} GB budget (${st.llama_server?.version || ''})`;
+  const llamaVer = (st.llama_server?.version || '').split('(')[0].trim();
+  $('#d-mem-sub').textContent = `of ${budget.toFixed(1)} GB budget${llamaVer ? ' · llama.cpp ' + llamaVer : ''}`;
   $('#d-mem-bar').style.width = Math.min(100, (rss / budget) * 100) + '%';
 
   const loaded = st.loaded || [];

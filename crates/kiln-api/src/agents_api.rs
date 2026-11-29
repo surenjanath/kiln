@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use kiln_core::config::{home_dir, Config, ModelOverride};
+use kiln_core::config::ModelOverride;
 use kiln_core::{slot_cache, tools, Agent};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -455,10 +455,6 @@ pub async fn run_tool(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -
 
 static CHATS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn chats_store_path() -> std::path::PathBuf {
-    home_dir().join(".config/kiln/chats.json")
-}
-
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -497,15 +493,15 @@ fn chat_msg_len(v: &Value) -> usize {
 }
 
 /// `GET /kiln/chats` — load persistent server-side Chat history from `~/.config/kiln/chats.json`.
-pub async fn list_chats() -> Json<Value> {
+pub async fn list_chats(State(st): State<Arc<AppState>>) -> Json<Value> {
     let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = chats_store_path();
-    let chats = read_chats_locked(&path);
+    let path = &st.chats_path;
+    let chats = read_chats_locked(path);
     Json(json!({ "path": path, "chats": chats }))
 }
 
 /// `PUT /kiln/chats` — merge-safe bulk sync to `~/.config/kiln/chats.json` (never clobbers newer chats from another tab).
-pub async fn save_chats(Json(body): Json<Value>) -> Response {
+pub async fn save_chats(State(st): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
     let Some(arr) = body.get("chats").and_then(Value::as_array) else {
         return oai_error(
             StatusCode::BAD_REQUEST,
@@ -514,8 +510,8 @@ pub async fn save_chats(Json(body): Json<Value>) -> Response {
         );
     };
     let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = chats_store_path();
-    let existing = read_chats_locked(&path);
+    let path = &st.chats_path;
+    let existing = read_chats_locked(path);
 
     let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -579,7 +575,7 @@ pub async fn save_chats(Json(body): Json<Value>) -> Response {
             "chats payload exceeds 12 MiB",
         );
     }
-    if let Err(e) = write_chats_locked(&path, &merged) {
+    if let Err(e) = write_chats_locked(path, &merged) {
         return oai_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "io_error",
@@ -592,7 +588,11 @@ pub async fn save_chats(Json(body): Json<Value>) -> Response {
 
 /// `PUT /kiln/chats/{id}` — save a single chat with optimistic concurrency control (`expected_updated_at`).
 /// Returns `409 Conflict` with the fresher `server_chat` if another tab wrote a newer version.
-pub async fn upsert_chat(Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+pub async fn upsert_chat(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
     let id = id.trim().to_string();
     if id.is_empty() || id.len() > 128 {
         return oai_error(
@@ -613,8 +613,8 @@ pub async fn upsert_chat(Path(id): Path<String>, Json(body): Json<Value>) -> Res
     obj.insert("id".into(), json!(id));
 
     let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = chats_store_path();
-    let mut all = read_chats_locked(&path);
+    let path = &st.chats_path;
+    let mut all = read_chats_locked(path);
 
     if let Some(existing) = all
         .iter()
@@ -657,7 +657,7 @@ pub async fn upsert_chat(Path(id): Path<String>, Json(body): Json<Value>) -> Res
     }
     all.truncate(60);
 
-    if let Err(e) = write_chats_locked(&path, &all) {
+    if let Err(e) = write_chats_locked(path, &all) {
         return oai_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "io_error",
@@ -668,15 +668,15 @@ pub async fn upsert_chat(Path(id): Path<String>, Json(body): Json<Value>) -> Res
 }
 
 /// `DELETE /kiln/chats/{id}` — atomically remove a single chat without touching other tabs' chats.
-pub async fn delete_chat(Path(id): Path<String>) -> Response {
+pub async fn delete_chat(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let _guard = CHATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = chats_store_path();
-    let mut all = read_chats_locked(&path);
+    let path = &st.chats_path;
+    let mut all = read_chats_locked(path);
     let before = all.len();
     all.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
     let deleted = all.len() != before;
     if deleted {
-        if let Err(e) = write_chats_locked(&path, &all) {
+        if let Err(e) = write_chats_locked(path, &all) {
             return oai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "io_error",
@@ -691,7 +691,7 @@ pub async fn delete_chat(Path(id): Path<String>) -> Response {
 pub async fn get_config(State(st): State<Arc<AppState>>) -> Json<Value> {
     let cfg = st.sup.config_snapshot();
     Json(json!({
-        "path": Config::default_path(&home_dir()),
+        "path": &st.config_path,
         "config": cfg,
     }))
 }
@@ -724,8 +724,8 @@ pub async fn update_model_config(
         }
     }
     let cfg = st.sup.set_model_override(&req.model, req.ov);
-    let path = Config::default_path(&home_dir());
-    let saved = cfg.save(&path).is_ok();
+    let path = &st.config_path;
+    let saved = cfg.save(path).is_ok();
     if req.restart {
         st.sup.stop(&req.model).await;
     }
@@ -761,8 +761,8 @@ pub async fn update_server_config(
         req.preload_default,
         req.allow_shell_exec,
     );
-    let path = Config::default_path(&home_dir());
-    let saved = cfg.save(&path).is_ok();
+    let path = &st.config_path;
+    let saved = cfg.save(path).is_ok();
     Json(json!({
         "default_model": cfg.server.default_model,
         "preload": cfg.server.preload,
