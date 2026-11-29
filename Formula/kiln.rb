@@ -1,7 +1,7 @@
 class Kiln < Formula
   desc "Ultra-fast local LLM server & AI Agent Studio with KV slot pinning and NVMe prefix cache"
   homepage "https://github.com/surenjanath/kiln"
-  url "https://github.com/surenjanath/kiln/archive/refs/tags/v0.17.0.tar.gz"
+  url "https://github.com/surenjanath/kiln/archive/refs/tags/v0.18.0.tar.gz"
   license "MIT"
   head "https://github.com/surenjanath/kiln.git", branch: "main"
 

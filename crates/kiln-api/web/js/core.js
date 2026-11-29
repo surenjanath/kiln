@@ -296,6 +296,7 @@ function renderThemeGrid() {
 }
 let serverAliases = {};
 let serverRemotes = {};
+let serverMcpServers = {};
 async function loadServerAliases() {
   const list = $('#pref-alias-list');
   const sel = $('#pref-alias-to');
@@ -304,6 +305,7 @@ async function loadServerAliases() {
     const cfg = await fetch(originUrl + '/kiln/config').then(x => x.json());
     serverAliases = cfg.config?.aliases || {};
     serverRemotes = cfg.config?.remotes || {};
+    serverMcpServers = cfg.config?.mcp_servers || {};
   } catch {}
   sel.replaceChildren();
   for (const m of allModels.filter(x => x.servable)) {
@@ -311,7 +313,64 @@ async function loadServerAliases() {
   }
   renderServerAliases();
   renderServerRemotes();
+  renderServerMcpServers();
 }
+function renderServerMcpServers() {
+  const list = $('#pref-mcp-list'); if (!list) return;
+  list.replaceChildren();
+  const entries = Object.entries(serverMcpServers);
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:11.5px;color:var(--text-muted)';
+    empty.textContent = 'No external MCP connectors configured. Add a local MCP server + explicit allowed_tools list to grant Swarm workers scoped capabilities.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const [name, mc] of entries) {
+    const row = document.createElement('div');
+    row.className = 'row between';
+    row.style.cssText = 'padding:4px 8px;border-radius:7px;background:var(--bg-card);border:1px solid var(--border);font-family:var(--mono);font-size:11.5px;gap:8px';
+    const txt = document.createElement('span');
+    const allowStr = mc.allowed_tools?.length ? `allow: ${mc.allowed_tools.join(', ')}` : 'allow: (none — blocked)';
+    txt.textContent = `${name} · ${mc.url} · ${allowStr}`;
+    const del = document.createElement('button');
+    del.className = 'btn sm danger';
+    del.textContent = '×';
+    del.onclick = async () => {
+      const next = { ...serverMcpServers };
+      delete next[name];
+      await saveServerMcpServers(next);
+    };
+    row.append(txt, del);
+    list.appendChild(row);
+  }
+}
+async function saveServerMcpServers(next) {
+  try {
+    const r = await fetch(originUrl + '/kiln/config/mcp-servers', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mcp_servers: next }),
+    }).then(x => x.json());
+    if (r.error) { showToast(r.error.message || 'MCP connector save failed', 'err'); return; }
+    serverMcpServers = r.mcp_servers || next;
+    renderServerMcpServers();
+    showToast('MCP tool connectors saved to kiln.toml', 'ok');
+  } catch (e) { showToast('MCP save error: ' + e.message, 'err'); }
+}
+$('#btn-pref-mcp-add')?.addEventListener('click', async () => {
+  const name = ($('#pref-mcp-name')?.value || '').trim();
+  const url = ($('#pref-mcp-url')?.value || '').trim();
+  const allowed_tools = ($('#pref-mcp-tools')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (!name || !url) { showToast('Enter connector name and MCP URL', 'err'); return; }
+  await saveServerMcpServers({
+    ...serverMcpServers,
+    [name]: { url, api_key: null, allowed_tools, enabled: true },
+  });
+  if ($('#pref-mcp-name')) $('#pref-mcp-name').value = '';
+  if ($('#pref-mcp-url')) $('#pref-mcp-url').value = '';
+  if ($('#pref-mcp-tools')) $('#pref-mcp-tools').value = '';
+});
 function renderServerRemotes() {
   const list = $('#pref-remote-list'); if (!list) return;
   list.replaceChildren();

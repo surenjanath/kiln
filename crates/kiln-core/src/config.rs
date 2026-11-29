@@ -36,6 +36,26 @@ pub struct RemoteBackendConfig {
     pub models: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct McpConnectorConfig {
+    /// Streamable HTTP MCP server endpoint (e.g. `http://127.0.0.1:8123/api/mcp`).
+    pub url: String,
+    /// Optional Bearer API token for authenticated MCP servers.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Explicit tool allowlist for Swarm workers (empty = all tools advertised by this enabled connector).
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Opt-in flag; disabled connectors are never exposed to Swarm workers.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -49,6 +69,9 @@ pub struct Config {
     /// Multi-machine LAN / remote OpenAI-compatible backends (e.g. `[remotes.macstudio]`).
     #[serde(default)]
     pub remotes: BTreeMap<String, RemoteBackendConfig>,
+    /// Scoped external MCP servers whose explicitly authorized tools Swarm workers may invoke.
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpConnectorConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -475,6 +475,22 @@ impl Supervisor {
         cfg.clone()
     }
 
+    pub fn set_mcp_servers(
+        &self,
+        mcp_servers: std::collections::BTreeMap<String, crate::config::McpConnectorConfig>,
+    ) -> Config {
+        let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+        cfg.mcp_servers = mcp_servers
+            .into_iter()
+            .filter_map(|(k, mut v)| {
+                let k = k.trim().to_string();
+                v.url = v.url.trim().trim_end_matches('/').to_string();
+                (!k.is_empty() && !v.url.is_empty()).then_some((k, v))
+            })
+            .collect();
+        cfg.clone()
+    }
+
     pub fn set_remotes(
         &self,
         remotes: std::collections::BTreeMap<String, crate::config::RemoteBackendConfig>,

@@ -748,3 +748,141 @@ async fn traces_audio_batches_and_remotes_endpoints_work() {
         assert_eq!(j["saved"], true);
     }
 }
+
+#[cfg(feature = "studio")]
+#[tokio::test]
+async fn swarm_engine_and_mcp_connector_endpoints_enforce_auth_and_validate() {
+    let (st, dir) = test_state();
+    let tok = st.auth_token.clone();
+    let app = router(st);
+
+    // 1. /kiln/swarm/runs requires bearer auth.
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/kiln/swarm/runs")
+                .header(header::HOST, "127.0.0.1:11435")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let list_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/kiln/swarm/runs")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_ok.status(), StatusCode::OK);
+    let j: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(list_ok.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(j["runs"].as_array().unwrap().len(), 0);
+
+    // 2. Steer / Blackboard / Control reject empty messages or missing run IDs cleanly.
+    let bad_steer = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/kiln/swarm/runs/nonexistent/steer")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"message":"   "}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_steer.status(), StatusCode::BAD_REQUEST);
+
+    let missing_steer = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/kiln/swarm/runs/nonexistent/steer")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"message":"use sqlite"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_steer.status(), StatusCode::NOT_FOUND);
+
+    let missing_bb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/kiln/swarm/runs/nonexistent/blackboard")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"kind":"fact","content":"port 8080"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_bb.status(), StatusCode::NOT_FOUND);
+
+    // 3. PUT /kiln/config/mcp-servers requires auth and saves allowlisted connectors to isolated state_dir/kiln.toml.
+    let mcp_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/kiln/config/mcp-servers")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"mcp_servers":{}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let mcp_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/kiln/config/mcp-servers")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"mcp_servers":{"home":{"url":"http://127.0.0.1:8080/mcp","allowed_tools":["get_status"],"enabled":true}}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_ok.status(), StatusCode::OK);
+    let mj: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(mcp_ok.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mj["saved"], true);
+    assert_eq!(
+        mj["mcp_servers"]["home"]["url"],
+        "http://127.0.0.1:8080/mcp"
+    );
+    assert!(dir.path().join("state").join("kiln.toml").exists());
+}

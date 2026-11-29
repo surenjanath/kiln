@@ -198,22 +198,42 @@ pub struct ToolReq {
     pub arguments: Value,
 }
 
-/// `POST /kiln/sandbox/{id}/tool` — unified Swarm agent tool dispatcher:
-/// `write_file`, `patch_file`, `read_file`, `list_files`, `delete_file`, `run_command`, `verify_sandbox`.
-pub async fn dispatch_tool(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(req): Json<ToolReq>,
-) -> Response {
-    if let Err(e) = validate_sandbox_id(&id) {
-        return oai_error(StatusCode::BAD_REQUEST, "invalid_request_error", e);
-    }
-    let root = sandboxes_base(&state).join(&id);
+pub fn create_sandbox_dir(
+    state: &AppState,
+    task: &str,
+) -> Result<(String, PathBuf, PathBuf), String> {
+    let seq = SANDBOX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let id = format!("sw-{:x}-{seq}", ts & 0xFFFF_FFFF);
+    let root = sandboxes_base(state).join(&id);
+    let env_dir = sandbox_env_dir(state, &id);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create sandbox dir: {e}"))?;
+    std::fs::create_dir_all(&env_dir).map_err(|e| format!("create sandbox env dir: {e}"))?;
+    let meta = json!({ "id": id, "task": task, "created_at": ts });
+    let _ = std::fs::write(
+        env_dir.join("meta.json"),
+        serde_json::to_string_pretty(&meta).unwrap_or_default(),
+    );
+    Ok((id, root, env_dir))
+}
+
+/// Execute a single sandbox tool in-process (shared by HTTP `POST /kiln/sandbox/{id}/tool`
+/// and the server-side Rust Swarm Engine).
+pub async fn execute_tool_in_sandbox(
+    state: &AppState,
+    id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, (StatusCode, String)> {
+    validate_sandbox_id(id).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let root = sandboxes_base(state).join(id);
     if !root.is_dir() {
-        return oai_error(StatusCode::NOT_FOUND, "not_found", "sandbox not found");
+        return Err((StatusCode::NOT_FOUND, "sandbox not found".into()));
     }
-    let env_dir = sandbox_env_dir(&state, &id);
-    let args = match req.arguments {
+    let env_dir = sandbox_env_dir(state, id);
+    let args = match arguments {
         Value::String(s) => serde_json::from_str::<Value>(&s).unwrap_or_else(|_| json!({})),
         v => v,
     };
@@ -226,7 +246,7 @@ pub async fn dispatch_tool(
             .to_string()
     };
 
-    let result = match req.name.as_str() {
+    let result = match name {
         "write_file" => {
             let path = normalize_rel(
                 args["path"]
@@ -360,7 +380,7 @@ pub async fn dispatch_tool(
         "run_command" => {
             if let Err(reason) = os_sandbox_available() {
                 json!({ "ok": false, "error": reason })
-            } else if !shell_exec_enabled(&state) {
+            } else if !shell_exec_enabled(state) {
                 json!({
                     "ok": false,
                     "error": "Sandbox shell execution is disabled by default. Enable `allow_shell_exec = true` in Settings or kiln.toml."
@@ -377,16 +397,24 @@ pub async fn dispatch_tool(
             }
         }
         "verify_sandbox" | "http_test" => {
-            verify_sandbox(&root, &env_dir, shell_exec_enabled(&state)).await
+            verify_sandbox(&root, &env_dir, shell_exec_enabled(state)).await
         }
         other => json!({ "ok": false, "error": format!("unknown sandbox tool: {other}") }),
     };
+    Ok(result)
+}
 
-    Json(json!({
-        "tool": req.name,
-        "result": result,
-    }))
-    .into_response()
+/// `POST /kiln/sandbox/{id}/tool` — unified Swarm agent tool dispatcher:
+/// `write_file`, `patch_file`, `read_file`, `list_files`, `delete_file`, `run_command`, `verify_sandbox`.
+pub async fn dispatch_tool(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<ToolReq>,
+) -> Response {
+    match execute_tool_in_sandbox(&state, &id, &req.name, req.arguments).await {
+        Ok(result) => Json(json!({ "tool": req.name, "result": result })).into_response(),
+        Err((code, msg)) => oai_error(code, "sandbox_error", msg),
+    }
 }
 
 #[cfg(test)]

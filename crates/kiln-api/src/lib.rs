@@ -30,6 +30,8 @@ pub mod responses;
 #[cfg(feature = "studio")]
 pub mod sandbox;
 pub mod security;
+#[cfg(feature = "studio")]
+pub mod swarm_engine;
 pub mod think;
 pub mod traces;
 pub mod version;
@@ -87,6 +89,8 @@ pub struct AppState {
     pub response_cache: ResponseCache,
     pub traces: traces::TraceStore,
     pub batches: batches::BatchManager,
+    #[cfg(feature = "studio")]
+    pub swarms: swarm_engine::SwarmManager,
     pub config_path: std::path::PathBuf,
     pub chats_path: std::path::PathBuf,
     #[cfg(feature = "studio")]
@@ -101,6 +105,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(sup: Arc<Supervisor>, roots: Roots) -> Arc<AppState> {
         let home = home_dir();
+        let swarm_path = sup.cache_dir().join("swarm_runs.json");
         Self::new_with_paths(
             sup,
             roots,
@@ -109,6 +114,7 @@ impl AppState {
             home.join(".config/kiln/chats.json"),
             KbStore::default_dir(&home),
             Config::auth_token_path(&home),
+            swarm_path,
         )
     }
 
@@ -127,9 +133,11 @@ impl AppState {
             state_dir.join("chats.json"),
             state_dir.join("kb"),
             state_dir.join("token"),
+            state_dir.join("swarm_runs.json"),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_with_paths(
         sup: Arc<Supervisor>,
         roots: Roots,
@@ -138,7 +146,10 @@ impl AppState {
         chats_path: std::path::PathBuf,
         kb_dir: std::path::PathBuf,
         token_path: std::path::PathBuf,
+        swarm_runs_path: std::path::PathBuf,
     ) -> Arc<AppState> {
+        #[cfg(not(feature = "studio"))]
+        let _ = &swarm_runs_path;
         let registry = Registry::scan(&roots);
         let agents = AgentStore::new(agents_path);
         let kb = KbStore::new(kb_dir);
@@ -161,6 +172,8 @@ impl AppState {
             response_cache: ResponseCache::default(),
             traces: traces::TraceStore::default(),
             batches: batches::BatchManager::default(),
+            #[cfg(feature = "studio")]
+            swarms: swarm_engine::SwarmManager::new(swarm_runs_path),
             config_path,
             chats_path,
             #[cfg(feature = "studio")]
@@ -405,9 +418,35 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/config/model", put(agents_api::update_model_config))
         .route("/kiln/config/aliases", put(agents_api::update_aliases))
         .route("/kiln/config/remotes", put(agents_api::update_remotes))
+        .route(
+            "/kiln/config/mcp-servers",
+            put(agents_api::update_mcp_servers),
+        )
         .route("/kiln/warm-prefix", post(agents_api::warm_prefix))
         .route("/kiln/benchmark/tune", post(bench_tune::benchmark_tune))
         .route("/kiln/benchmark/draft", post(bench_tune::benchmark_draft))
+        // Server-side Persistent Multi-Round Swarm Engine (DAG, Blackboard, Self-Repair, SSE, Steering)
+        .route(
+            "/kiln/swarm/runs",
+            get(swarm_engine::list_swarm_runs).post(swarm_engine::create_swarm_run),
+        )
+        .route("/kiln/swarm/runs/{id}", get(swarm_engine::get_swarm_run))
+        .route(
+            "/kiln/swarm/runs/{id}/events",
+            get(swarm_engine::stream_swarm_events),
+        )
+        .route(
+            "/kiln/swarm/runs/{id}/steer",
+            post(swarm_engine::steer_swarm_run),
+        )
+        .route(
+            "/kiln/swarm/runs/{id}/blackboard",
+            post(swarm_engine::post_blackboard_entry),
+        )
+        .route(
+            "/kiln/swarm/runs/{id}/{action}",
+            post(swarm_engine::control_swarm_run),
+        )
         .route(
             "/kiln/sandbox",
             get(sandbox::list_sandboxes).post(sandbox::create_sandbox),
@@ -976,6 +1015,10 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
     let cfg = st.sup.config_snapshot();
     let servable = reg.models.values().filter(|m| m.servable()).count();
     let rss_total: u64 = backends.iter().filter_map(|b| b.rss_bytes).sum();
+    #[cfg(feature = "studio")]
+    let active_swarms = st.swarms.active_summaries();
+    #[cfg(not(feature = "studio"))]
+    let active_swarms: Vec<Value> = Vec::new();
     Json(json!({
         "version": VERSION,
         "commit": version::COMMIT,
@@ -987,6 +1030,7 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
         "default_model": cfg.server.default_model,
         "aliases": cfg.aliases,
         "remotes": cfg.remotes.keys().collect::<Vec<_>>(),
+        "mcp_servers": cfg.mcp_servers.keys().collect::<Vec<_>>(),
         "embed_cache": st.embed_cache.snapshot(),
         "response_cache": st.response_cache.snapshot(),
         "response_cache_enabled": cfg.server.response_cache,
@@ -1000,6 +1044,7 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
         "models_total": reg.models.len(),
         "loaded": backends,
         "recovery": st.sup.recovery_states(),
+        "active_swarms": active_swarms,
         "time": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
     }))
 }

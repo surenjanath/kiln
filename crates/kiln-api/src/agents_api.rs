@@ -780,6 +780,28 @@ pub async fn update_server_config(
 }
 
 #[derive(Deserialize)]
+pub struct McpServersReq {
+    pub mcp_servers: std::collections::BTreeMap<String, kiln_core::McpConnectorConfig>,
+}
+
+/// `PUT /kiln/config/mcp-servers` — configure scoped external MCP tool connectors for Swarm workers.
+pub async fn update_mcp_servers(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<McpServersReq>,
+) -> Response {
+    let cfg = st.sup.set_mcp_servers(req.mcp_servers);
+    let path = &st.config_path;
+    let saved = cfg.save(path).is_ok();
+    Json(json!({
+        "mcp_servers": cfg.mcp_servers,
+        "saved": saved,
+        "path": path,
+        "config": cfg,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
 pub struct RemotesReq {
     pub remotes: std::collections::BTreeMap<String, kiln_core::RemoteBackendConfig>,
 }

@@ -17,7 +17,7 @@ pub mod supervisor;
 pub mod tools;
 
 pub use agents::{Agent, AgentStore, KnowledgeDoc};
-pub use config::{Config, RemoteBackendConfig};
+pub use config::{Config, McpConnectorConfig, RemoteBackendConfig};
 pub use embed_cache::{EmbedCache, EmbedCacheSnapshot};
 pub use rag::{KbCollection, KbDocument, KbHit, KbStore, KbSummary};
 pub use registry::{BackendKind, Model, Registry, Roots};

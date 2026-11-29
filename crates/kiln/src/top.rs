@@ -171,6 +171,21 @@ pub async fn top_cmd(url: &str, interval_ms: u64, once: bool) -> Result<()> {
                 }
             }
         }
+        if let Some(swarms) = st.get("active_swarms").and_then(Value::as_array) {
+            if !swarms.is_empty() {
+                println!("{}", "─".repeat(86));
+                println!("\x1b[1mACTIVE SWARM RUNS\x1b[0m");
+                for sw in swarms {
+                    let id = sw.get("id").and_then(Value::as_str).unwrap_or("?");
+                    let status = sw.get("status").and_then(Value::as_str).unwrap_or("?");
+                    let r = sw.get("round").and_then(Value::as_u64).unwrap_or(1);
+                    let mr = sw.get("max_rounds").and_then(Value::as_u64).unwrap_or(1);
+                    let bb = sw.get("blackboard").and_then(Value::as_u64).unwrap_or(0);
+                    let task = sw.get("task").and_then(Value::as_str).unwrap_or("");
+                    println!("  \x1b[1;35m{id}\x1b[0m  [{status}]  Round {r}/{mr}  │  Blackboard: {bb}  │  {task}");
+                }
+            }
+        }
         println!("{}", "─".repeat(86));
         println!(
             "\x1b[1mRECENT TRACES\x1b[0m  (ID   MODEL                      ENGINE      KV%     SPEED     WALL)"

@@ -27,7 +27,7 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.17.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.18.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
@@ -443,28 +443,37 @@
           <h2>
             <span>Give the Swarm a Real Task</span>
             <div class="row wrap" style="gap:8px">
-              <select class="input" id="sb-history-select" style="font-family:var(--mono);font-size:11.5px;padding:3px 26px 3px 8px;max-width:230px" title="Reopen a previously created Swarm Sandbox">
+              <select class="input" id="swarm-run-select" style="font-family:var(--mono);font-size:11.5px;padding:3px 26px 3px 8px;max-width:250px" title="Reconnect to or inspect a persisted Server Swarm Run">
+                <option value="">⚡ Server Runs…</option>
+              </select>
+              <select class="input" id="sb-history-select" style="font-family:var(--mono);font-size:11.5px;padding:3px 26px 3px 8px;max-width:210px" title="Reopen a previously created Swarm Sandbox">
                 <option value="">📂 Recent Sandboxes…</option>
               </select>
               <span id="swarm-model-hint" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono)"></span>
             </div>
           </h2>
           <div class="row wrap" style="margin-bottom:10px;gap:10px">
-            <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:185px;font-family:var(--mono)"></select></label>
-            <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:185px;font-family:var(--mono)"></select></label>
-            <label class="row" style="font-size:12.5px">Max Workers
-              <select class="input" id="swarm-max-workers" style="width:70px;font-family:var(--mono)">
+            <label class="row" style="font-size:12.5px">Orchestrator <select class="input" id="swarm-orch-model" style="min-width:180px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Workers <select class="input" id="swarm-worker-model" style="min-width:180px;font-family:var(--mono)"></select></label>
+            <label class="row" style="font-size:12.5px">Workers
+              <select class="input" id="swarm-max-workers" style="width:62px;font-family:var(--mono)">
                 <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option>
               </select>
             </label>
+            <label class="row" style="font-size:12.5px" title="Max Plan → Execute → Verify → Critique → Replan rounds (auto-stops once all checks pass)">Rounds
+              <select class="input" id="swarm-max-rounds" style="width:62px;font-family:var(--mono)">
+                <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option>
+              </select>
+            </label>
             <label class="row" style="font-size:12.5px" title="Max tool-calling turns per worker">Depth
-              <select class="input" id="swarm-depth" style="width:118px;font-family:var(--mono)">
+              <select class="input" id="swarm-depth" style="width:112px;font-family:var(--mono)">
                 <option value="4">Fast (4)</option>
                 <option value="6" selected>Balanced (6)</option>
                 <option value="8">Deep (8)</option>
               </select>
             </label>
             <label class="toggle" style="font-size:12.5px" title="Gives workers an isolated workspace to write files, run commands/tests, and preview websites live"><input type="checkbox" id="swarm-sandbox-mode" checked> 🧪 Code Sandbox &amp; Tests</label>
+            <label class="toggle" style="font-size:12.5px" title="Pause before repair rounds for your review, steering, or explicit approval"><input type="checkbox" id="swarm-checkpoint"> ✋ Checkpoint Gate</label>
             <label class="toggle" style="font-size:12.5px"><input type="checkbox" id="swarm-synth" checked> Synthesize Report</label>
           </div>
           <div id="swarm-speed-banner" style="display:none;margin-bottom:10px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--fire-1) 42%,transparent);background:color-mix(in srgb,var(--fire-1) 8%,var(--bg));font-size:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px"></div>
@@ -476,6 +485,52 @@
               <button class="btn magic" id="btn-swarm-enhance" title="Use the Orchestrator model to expand your rough goal into a clear, actionable Swarm task">✨ Enhance Task</button>
               <button class="btn danger" id="btn-stop-swarm" style="display:none">Stop Swarm</button>
               <button class="btn fire" id="btn-run-swarm">▶ Run Orchestrator Swarm</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- LIVE HUMAN-IN-THE-LOOP CONTROL & STEERING BAR -->
+        <div class="card" id="swarm-control-bar" style="display:none;border-color:color-mix(in srgb,var(--fire-1) 45%,var(--border-hi))">
+          <div id="swarm-alert-banner" style="display:none;margin-bottom:10px;padding:9px 12px;border-radius:9px;border:1px solid color-mix(in srgb,var(--fire-1) 55%,transparent);background:color-mix(in srgb,var(--fire-1) 12%,var(--bg));font-size:12.5px;color:var(--text)"></div>
+          <div class="row wrap between" style="gap:8px">
+            <div class="row wrap" style="gap:6px">
+              <span class="pill" id="swarm-run-badge" style="font-family:var(--mono);font-size:11.5px">RUN</span>
+              <button type="button" class="btn sm" id="btn-swarm-pause" style="display:none">⏸ Pause</button>
+              <button type="button" class="btn sm ok" id="btn-swarm-resume" style="display:none">▶ Resume</button>
+              <button type="button" class="btn sm fire" id="btn-swarm-approve" style="display:none">✓ Approve &amp; Continue</button>
+            </div>
+            <div class="row" style="flex:1;min-width:260px;gap:6px">
+              <input class="input" id="swarm-steer-input" style="flex:1;font-size:12.5px" placeholder="Steer the live Swarm mid-run (e.g. 'Use SQLite instead of JSON' or answer a checkpoint question)…">
+              <button type="button" class="btn sm magic" id="btn-swarm-steer">💬 Steer</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SHARED BLACKBOARD, GOAL CRITERIA & MULTI-ROUND VERIFICATION -->
+        <div class="card" id="swarm-bb-card" style="display:none">
+          <h2>
+            <span>📋 Goal Criteria, DAG Waves &amp; Shared Blackboard</span>
+            <div class="row wrap" id="swarm-rounds-strip" style="gap:6px"></div>
+          </h2>
+          <div class="grid-2" style="gap:12px">
+            <div>
+              <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px">Machine-Checkable Criteria &amp; DAG Waves</div>
+              <div id="swarm-waves-strip" class="row wrap" style="gap:6px;margin-bottom:8px"></div>
+              <div id="swarm-criteria-list" style="display:flex;flex-direction:column;gap:6px"></div>
+            </div>
+            <div>
+              <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px">Shared Blackboard (Cross-Worker Memory)</div>
+              <div id="swarm-bb-list" class="scroller" style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;margin-bottom:8px"></div>
+              <div class="row" style="gap:6px">
+                <select class="input" id="swarm-bb-kind" style="width:98px;font-family:var(--mono);font-size:11.5px;padding:4px 6px">
+                  <option value="fact">FACT</option>
+                  <option value="decision">DECISION</option>
+                  <option value="schema">SCHEMA</option>
+                  <option value="blocker">BLOCKER</option>
+                </select>
+                <input class="input" id="swarm-bb-input" style="flex:1;font-size:12px" placeholder="Post a shared fact or constraint to the Blackboard…">
+                <button type="button" class="btn sm" id="btn-swarm-bb-add">+ Post</button>
+              </div>
             </div>
           </div>
         </div>
@@ -863,6 +918,16 @@
       <input class="input" id="pref-remote-url" placeholder="http://192.168.1.50:11435/v1" style="flex:1;min-width:165px;font-family:var(--mono);font-size:12px">
       <input class="input" id="pref-remote-models" placeholder="models (comma-sep)" style="flex:1;min-width:125px;font-family:var(--mono);font-size:12px">
       <button class="btn sm" id="btn-pref-remote-add">+ Add</button>
+    </div>
+  </div>
+  <div class="field" style="margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg)">
+    <label><span>🔌 Scoped MCP Tool Connectors (<code style="font-family:var(--mono)">[mcp_servers]</code>)</span><span style="font-size:11px;color:var(--text-muted)">Explicit allowlisted tools for Swarm workers · sandbox stays network-isolated</span></label>
+    <div id="pref-mcp-list" style="display:flex;flex-direction:column;gap:5px;margin:4px 0"></div>
+    <div class="row wrap" style="gap:6px">
+      <input class="input" id="pref-mcp-name" placeholder="Name (home)" style="width:110px;font-family:var(--mono);font-size:12px">
+      <input class="input" id="pref-mcp-url" placeholder="http://127.0.0.1:8080/mcp" style="flex:1;min-width:160px;font-family:var(--mono);font-size:12px">
+      <input class="input" id="pref-mcp-tools" placeholder="allowed tools (comma-sep)" style="flex:1;min-width:135px;font-family:var(--mono);font-size:12px">
+      <button class="btn sm" id="btn-pref-mcp-add">+ Add</button>
     </div>
   </div>
   <div class="field" style="margin-bottom:14px">
