@@ -654,3 +654,97 @@ async fn rerank_and_aliases_work_and_respect_api_auth() {
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "uri={uri}");
     }
 }
+
+#[tokio::test]
+async fn traces_audio_batches_and_remotes_endpoints_work() {
+    let (st, _dir) = test_state();
+    let tok = st.auth_token.clone();
+    let app = router(st);
+
+    // 1. /kiln/traces requires token and returns empty list initially.
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/kiln/traces")
+                .header(header::HOST, "127.0.0.1:11435")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/kiln/traces")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    // 2. /kiln/audio/capabilities returns TTS/STT probe JSON.
+    let cap = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/kiln/audio/capabilities")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cap.status(), StatusCode::OK);
+
+    // 3. GET /v1/batches returns OpenAI list shape.
+    let b_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/batches")
+                .header(header::HOST, "127.0.0.1:11435")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_list.status(), StatusCode::OK);
+
+    // 4. PUT /kiln/config/remotes saves remote LAN workers into isolated state_dir/kiln.toml.
+    #[cfg(feature = "studio")]
+    {
+        let rem = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/kiln/config/remotes")
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"remotes":{"studio":{"url":"http://192.168.1.50:11435/v1","models":["qwen3:72b"]}}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rem.status(), StatusCode::OK);
+        let j: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(rem.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            j["remotes"]["studio"]["url"],
+            "http://192.168.1.50:11435/v1"
+        );
+        assert_eq!(j["saved"], true);
+    }
+}

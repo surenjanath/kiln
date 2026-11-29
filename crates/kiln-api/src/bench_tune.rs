@@ -328,6 +328,162 @@ pub async fn benchmark_tune(
     .into_response()
 }
 
+#[derive(Deserialize)]
+pub struct BenchDraftReq {
+    pub model: String,
+    pub draft_model: String,
+    #[serde(default)]
+    pub apply_if_faster: bool,
+}
+
+/// `POST /kiln/benchmark/draft` — head-to-head real decode `tok/s` measurement comparing
+/// baseline (`spec_type = "none"`) vs speculative decoding (`spec_type = "draft-simple"` with `-md <draft_model>`).
+/// Optionally saves the draft configuration to `kiln.toml` when speedup >= 1.10x!
+pub async fn benchmark_draft(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<BenchDraftReq>,
+) -> Response {
+    let t0 = Instant::now();
+    let Some(model) = st.resolve(&req.model).await else {
+        return oai_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("target model '{}' not found", req.model),
+        );
+    };
+    let Some(draft) = st.resolve(&req.draft_model).await else {
+        return oai_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("draft model '{}' not found", req.draft_model),
+        );
+    };
+    if model.backend != kiln_core::BackendKind::LlamaCpp
+        || draft.backend != kiln_core::BackendKind::LlamaCpp
+    {
+        return oai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "speculative draft benchmarking requires GGUF models",
+        );
+    }
+
+    let orig_ov = st.sup.config_snapshot().override_for(&model.name);
+    let probe_prompt = json!({
+        "model": model.name,
+        "messages": [
+            {"role": "system", "content": "You are a concise Rust code generator."},
+            {"role": "user", "content": "Write a clean Rust binary search function with a short doc comment and 2 unit tests."}
+        ],
+        "max_tokens": 96,
+        "temperature": 0.0,
+        "stream": false
+    });
+
+    let measure = |ov: ModelOverride| {
+        let st_c = st.clone();
+        let m_c = model.clone();
+        let body = probe_prompt.clone();
+        async move {
+            st_c.sup.stop(&m_c.name).await;
+            st_c.sup.set_model_override(&m_c.name, ov);
+            let lease = st_c.sup.acquire(&m_c).await.map_err(|e| format!("{e:#}"))?;
+            let resp = st_c
+                .client
+                .post(format!("{}/v1/chat/completions", lease.base_url()))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("{e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            let v: Value = resp.json().await.map_err(|e| format!("{e}"))?;
+            let (_, _, en, _, ems, da, dt) = crate::extract_timings(&v);
+            let tps = if ems > 0.0 {
+                en as f64 / (ems / 1000.0)
+            } else {
+                0.0
+            };
+            Ok((tps, en, da, dt))
+        }
+    };
+
+    // 1. Baseline (no draft model)
+    let mut base_ov = orig_ov.clone();
+    base_ov.spec_type = Some("none".into());
+    base_ov.draft_model = None;
+    let (base_tps, base_toks, _, _) = match measure(base_ov).await {
+        Ok(r) => r,
+        Err(e) => {
+            st.sup.set_model_override(&model.name, orig_ov);
+            return oai_error(
+                StatusCode::BAD_GATEWAY,
+                "benchmark_error",
+                format!("baseline run failed: {e}"),
+            );
+        }
+    };
+
+    // 2. Speculative draft run
+    let mut draft_ov = orig_ov.clone();
+    draft_ov.spec_type = Some("draft-simple".into());
+    draft_ov.draft_model = Some(draft.name.clone());
+    let draft_res = measure(draft_ov.clone()).await;
+
+    let (draft_tps, draft_toks, draft_acc, draft_tot) = match draft_res {
+        Ok(r) => r,
+        Err(e) => {
+            st.sup.stop(&model.name).await;
+            st.sup.set_model_override(&model.name, orig_ov);
+            return oai_error(
+                StatusCode::BAD_GATEWAY,
+                "benchmark_error",
+                format!("draft run failed: {e}"),
+            );
+        }
+    };
+
+    let speedup = if base_tps > 0.0 {
+        draft_tps / base_tps
+    } else {
+        1.0
+    };
+    let accept_rate = if draft_tot > 0 {
+        (draft_acc as f64 / draft_tot as f64) * 100.0
+    } else {
+        0.0
+    };
+    let recommended = speedup >= 1.10;
+    let mut applied = false;
+    if req.apply_if_faster && recommended {
+        let cfg = st.sup.set_model_override(&model.name, draft_ov);
+        let _ = cfg.save(&st.config_path);
+        applied = true;
+    } else {
+        // Restore original override cleanly.
+        st.sup.stop(&model.name).await;
+        st.sup.set_model_override(&model.name, orig_ov);
+    }
+
+    Json(json!({
+        "model": model.name,
+        "draft_model": draft.name,
+        "baseline_tps": (base_tps * 10.0).round() / 10.0,
+        "draft_tps": (draft_tps * 10.0).round() / 10.0,
+        "speedup": (speedup * 100.0).round() / 100.0,
+        "draft_accept_pct": (accept_rate * 10.0).round() / 10.0,
+        "draft_accepted": draft_acc,
+        "draft_total": draft_tot,
+        "baseline_tokens": base_toks,
+        "draft_tokens": draft_toks,
+        "recommended": recommended,
+        "applied": applied,
+        "elapsed_ms": t0.elapsed().as_millis() as u64,
+    }))
+    .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

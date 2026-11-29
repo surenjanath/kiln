@@ -1,4 +1,5 @@
 mod ops;
+mod top;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -105,6 +106,39 @@ enum Cmd {
     Update,
     /// Install Kiln (copies Kiln.app to /Applications on macOS, or kiln binary to ~/.local/bin).
     Install,
+    /// Live htop-style terminal monitor (memory, slots, KV/Radix/Embed/Response caches, tok/s, traces).
+    Top {
+        #[arg(long, default_value = "http://127.0.0.1:11435")]
+        url: String,
+        /// Refresh interval in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        /// Print a single snapshot and exit.
+        #[arg(long)]
+        once: bool,
+    },
+    /// Interactive multi-turn streaming terminal chat REPL.
+    Chat {
+        /// Model name, virtual tier (auto/fast/smart/code), alias, or gem:<id>.
+        #[arg(default_value = "auto")]
+        model: String,
+        #[arg(long)]
+        system: Option<String>,
+        #[arg(long)]
+        think: bool,
+        #[arg(long, default_value = "http://127.0.0.1:11435")]
+        url: String,
+    },
+    /// Manage custom model aliases in kiln.toml (e.g. `kiln alias set gpt-4o ornith:35b`).
+    Alias {
+        /// Action: list, set, or rm.
+        #[arg(default_value = "list")]
+        action: String,
+        /// Alias name (for set/rm).
+        from: Option<String>,
+        /// Target local model name (for set).
+        to: Option<String>,
+    },
     /// Check llama-server, Metal/GPU flags, memory, and models.
     Doctor,
 }
@@ -198,6 +232,18 @@ fn main() -> Result<()> {
         Cmd::About => rt.block_on(ops::about_cmd(&cfg_path)),
         Cmd::Update => rt.block_on(ops::update_cmd()),
         Cmd::Install => ops::install_cmd(),
+        Cmd::Top {
+            url,
+            interval_ms,
+            once,
+        } => rt.block_on(top::top_cmd(&url, interval_ms, once)),
+        Cmd::Chat {
+            model,
+            system,
+            think,
+            url,
+        } => rt.block_on(top::chat_cmd(&model, &url, system, think)),
+        Cmd::Alias { action, from, to } => top::alias_cmd(&cfg_path, &action, from, to),
         Cmd::Doctor => ops::doctor(config, &roots, &cfg_path),
     }
 }

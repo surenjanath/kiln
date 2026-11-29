@@ -19,14 +19,15 @@ async function loadModels() {
     || servable[0]?.name
     || '';
 
-  for (const selId of ['#model-select', '#g-model', '#g-gen-model', '#swarm-orch-model', '#pref-default-model']) {
+  for (const selId of ['#model-select', '#g-model', '#g-gen-model', '#swarm-orch-model', '#pref-default-model', '#batch-model']) {
     const sel = $(selId); if (!sel) continue;
     const prev = selId === '#pref-default-model'
       ? (userDefaultModel || preferredDefault)
       : (sel.value || preferredDefault);
     sel.replaceChildren();
     for (const m of servable) {
-      const tag = m.is_moe ? ' · MoE Fast' : '';
+      const mlxTag = m.backend === 'ollama_mlx' ? ' · ⚡ MLX' : m.backend === 'mlx_lm' ? ' · MLX-HF' : '';
+      const tag = mlxTag || (m.is_moe ? ' · MoE Fast' : '');
       const star = m.name === userDefaultModel ? '★ ' : '';
       const label = `${star}${m.loaded ? '● ' : ''}${m.name} (${(m.size / 1e9).toFixed(1)} GB${tag})`;
       sel.add(new Option(label, m.name, false, m.name === prev));
@@ -49,6 +50,9 @@ async function loadModels() {
   }
   if ($('#pref-allow-shell')) {
     $('#pref-allow-shell').checked = Boolean(cfgRes?.config?.server?.allow_shell_exec);
+  }
+  if ($('#pref-resp-cache')) {
+    $('#pref-resp-cache').checked = Boolean(cfgRes?.config?.server?.response_cache);
   }
   if (typeof updateSwarmHint === 'function') updateSwarmHint();
   updateModelMeta();
@@ -89,6 +93,22 @@ $('#pref-allow-shell')?.addEventListener('change', async (e) => {
   } catch (err) {
     e.target.checked = !enabled;
     showToast('Failed to update shell exec setting: ' + err.message, 'err');
+  }
+});
+
+$('#pref-resp-cache')?.addEventListener('change', async (e) => {
+  const enabled = Boolean(e.target.checked);
+  try {
+    const r = await fetch(originUrl + '/kiln/config/server', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ response_cache: enabled }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    showToast(enabled ? 'Deterministic Response Cache (temp=0) enabled' : 'Deterministic Response Cache disabled', 'ok');
+  } catch (err) {
+    e.target.checked = !enabled;
+    showToast('Failed to update response cache: ' + err.message, 'err');
   }
 });
 
@@ -144,13 +164,13 @@ async function refreshStatus() {
 }
 
 async function refreshDashboard() {
-  const [st, reqs, cache] = await Promise.all([
+  const [st, tracesRes, cache] = await Promise.all([
     fetch(originUrl + '/kiln/status').then(x => x.json()),
-    fetch(originUrl + '/kiln/metrics').then(x => x.json()),
+    fetch(originUrl + '/kiln/traces').then(x => x.json()).catch(() => ({ traces: [] })),
     fetch(originUrl + '/kiln/cache').then(x => x.json()),
   ]);
   await loadModels();
-  renderDashboard(st, reqs, cache);
+  renderDashboard(st, tracesRes, cache);
 }
 
 function renderDashboard(st, reqs, cache) {
@@ -232,22 +252,34 @@ function renderDashboard(st, reqs, cache) {
     const td1 = document.createElement('td'); td1.className = 'mono truncate'; td1.title = m.name; td1.textContent = m.name;
     const td2 = document.createElement('td'); td2.className = 'mono nowrap'; td2.textContent = (m.size / 1e9).toFixed(1) + ' GB';
     const td3 = document.createElement('td'); td3.className = 'nowrap'; td3.textContent = (m.arch || '—') + (m.is_moe ? ' (MoE)' : '');
-    const td4 = document.createElement('td'); td4.className = 'truncate'; td4.textContent = m.loaded ? 'LOADED' : m.servable ? 'ready' : 'MLX only';
-    if (m.loaded) td4.style.color = 'var(--ok)';
+    const td4 = document.createElement('td'); td4.className = 'nowrap';
+    if (m.loaded) { td4.textContent = 'LOADED'; td4.style.color = 'var(--ok)'; }
+    else if (m.backend === 'ollama_mlx') { td4.textContent = '⚡ MLX'; td4.style.color = 'var(--info)'; }
+    else if (m.backend === 'mlx_lm') { td4.textContent = 'MLX-HF'; td4.style.color = 'var(--fire-1)'; }
+    else if (m.servable) { td4.textContent = 'ready'; }
+    else { td4.textContent = 'unservable'; td4.style.color = 'var(--text-muted)'; }
     const td5 = document.createElement('td'); td5.className = 'nowrap';
     if (m.servable) {
-      const wrap = document.createElement('div'); wrap.className = 'row';
+      const wrap = document.createElement('div'); wrap.className = 'tbl-acts';
       const isDef = m.name === userDefaultModel;
       const star = document.createElement('button');
       star.className = 'btn sm star-btn' + (isDef ? ' is-default' : '');
       star.textContent = isDef ? '★' : '☆';
       star.title = isDef ? 'Current Default Model' : 'Set as Default Model';
       star.onclick = async () => { await saveDefaultModel(m.name, true); refreshDashboard(); };
-      const btn = document.createElement('button'); btn.className = 'btn sm' + (m.loaded ? ' danger' : ''); btn.textContent = m.loaded ? 'Stop' : 'Load';
-      btn.onclick = async () => { btn.disabled = true; await fetch(originUrl + (m.loaded ? '/kiln/stop' : '/kiln/warm'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, prefetch: false, load: true }) }); refreshDashboard(); };
-      const tune = document.createElement('button'); tune.className = 'btn sm'; tune.textContent = 'Tune';
-      tune.onclick = () => openModelTuner(m.name);
-      wrap.append(star, btn, tune); td5.appendChild(wrap);
+      wrap.appendChild(star);
+      if (m.backend === 'llama_cpp' || !m.backend) {
+        const btn = document.createElement('button'); btn.className = 'btn sm' + (m.loaded ? ' danger' : ''); btn.textContent = m.loaded ? 'Stop' : 'Load';
+        btn.onclick = async () => { btn.disabled = true; await fetch(originUrl + (m.loaded ? '/kiln/stop' : '/kiln/warm'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, prefetch: false, load: true }) }); refreshDashboard(); };
+        const tune = document.createElement('button'); tune.className = 'btn sm'; tune.textContent = 'Tune';
+        tune.onclick = () => openModelTuner(m.name);
+        wrap.append(btn, tune);
+      } else {
+        const chatBtn = document.createElement('button'); chatBtn.className = 'btn sm'; chatBtn.textContent = 'Chat';
+        chatBtn.onclick = () => { $('#model-select').value = m.name; updateModelMeta(); switchTab('chat'); };
+        wrap.appendChild(chatBtn);
+      }
+      td5.appendChild(wrap);
     }
     tr.append(td1, td2, td3, td4, td5); mb.appendChild(tr);
   }
@@ -267,16 +299,25 @@ function renderDashboard(st, reqs, cache) {
   }
 
   if (reqs) {
-    const list = (reqs.requests || []);
+    const list = (reqs.traces || reqs.requests || []);
     const rb = $('#d-reqs-body'); rb.replaceChildren();
-    for (const r of list.slice().reverse()) {
+    for (const r of list) {
       const tr = document.createElement('tr');
-      [r.model, r.path, String(r.slot), String(r.prompt_tokens), String(r.cached_tokens), String(r.completion_tokens), r.tps.toFixed(1) + ' t/s', r.wall_ms + 'ms'].forEach((v, i) => {
-        const td = document.createElement('td'); if (i >= 2) td.className = 'mono nowrap'; td.textContent = v; tr.appendChild(td);
+      tr.className = 'trace-row';
+      tr.title = 'Click to inspect full prompt, KV cache breakdown, and replay';
+      tr.onclick = () => openTraceInspector(r);
+      const idStr = r.id ? '#' + r.id : '—';
+      const eng = r.cache_source === 'response_cache' ? 'CACHE' : (r.backend || 'llama_cpp');
+      [idStr, r.model, eng, String(r.slot), String(r.prompt_tokens), String(r.cached_tokens), String(r.completion_tokens), (r.tps || 0).toFixed(1) + ' t/s', r.wall_ms + 'ms'].forEach((v, i) => {
+        const td = document.createElement('td');
+        if (i === 0 || i >= 2) td.className = 'mono nowrap';
+        if (i === 1) { td.className = 'mono truncate'; td.title = v; }
+        td.textContent = v;
+        tr.appendChild(td);
       });
       rb.appendChild(tr);
     }
-    const pts = list.slice(-24).map(r => r.tps || 0);
+    const pts = list.slice(0, 24).reverse().map(r => r.tps || 0);
     const svg = $('#d-spark'); svg.replaceChildren();
     if (pts.length > 1) {
       const mx = Math.max(10, ...pts);
@@ -294,17 +335,155 @@ function renderDashboard(st, reqs, cache) {
     ['Rerank API', `${originUrl}/v1/rerank`],
     ['FIM Infill', `${originUrl}/v1/infill`],
     ['Tokenize', `${originUrl}/v1/tokenize`],
+    ['Voice TTS', `${originUrl}/v1/audio/speech`],
+    ['Voice STT', `${originUrl}/v1/audio/transcriptions`],
+    ['Batch API', `${originUrl}/v1/batches`],
     ['Ollama', originUrl],
     ['Anthropic', `${originUrl}/v1/messages`],
     ['MCP Server', `${originUrl}/mcp`],
     ['Smart Router', 'model: "auto" | "fast" | "smart" | "code" | "embed"'],
-    ['Gem API', 'model: "gem:coding-partner"'],
   ].forEach(([lbl, url]) => {
     const b = document.createElement('button'); b.className = 'btn sm'; b.style.fontFamily = 'var(--mono)'; b.textContent = `${lbl}: ${url}`;
     b.onclick = () => { navigator.clipboard.writeText(url); b.textContent = 'Copied!'; setTimeout(() => b.textContent = `${lbl}: ${url}`, 1100); };
     ep.appendChild(b);
   });
 }
+
+// Live Request Trace Inspector & Replay
+let inspectedTrace = null;
+function openTraceInspector(tr) {
+  inspectedTrace = tr;
+  $('#tr-title').textContent = `Trace #${tr.id || '—'} · ${tr.model}`;
+  $('#tr-meta').textContent = [
+    `Engine: ${tr.backend || 'llama_cpp'}`,
+    tr.routed_via ? `Routed: ${tr.routed_via}` : null,
+    tr.cache_source ? `Source: ${tr.cache_source}` : null,
+    `Slot: ${tr.slot}`,
+    `${(tr.tps || 0).toFixed(1)} tok/s`,
+    `Wall: ${tr.wall_ms}ms`,
+  ].filter(Boolean).join('  ·  ');
+  const pct = Number(tr.cache_hit_pct || 0);
+  $('#tr-kv-lbl').textContent = `KV Cache Hit: ${pct.toFixed(1)}% (${tr.cached_tokens} cached / ${tr.prompt_tokens} new prefill)`;
+  $('#tr-timing-lbl').textContent = `Load ${tr.load_ms || 0}ms · Prefill ${tr.prefill_ms || 0}ms · Decode ${tr.eval_ms || 0}ms`;
+  $('#tr-kv-bar').style.width = Math.min(100, pct) + '%';
+  $('#tr-prompt').textContent = tr.prompt_preview || '(no prompt captured)';
+  $('#tr-resp').textContent = tr.response_preview || '(no response captured)';
+  $('#dlg-trace').showModal();
+}
+$('#btn-tr-replay')?.addEventListener('click', () => {
+  if (!inspectedTrace) return;
+  const msgs = Array.isArray(inspectedTrace.messages) ? inspectedTrace.messages : [];
+  const lastUser = [...msgs].reverse().find(m => m.role === 'user');
+  const promptText = typeof lastUser?.content === 'string' ? lastUser.content : (inspectedTrace.prompt_preview || '');
+  if (allModels.some(m => m.name === inspectedTrace.model && m.servable)) {
+    $('#model-select').value = inspectedTrace.model;
+    updateModelMeta();
+  }
+  $('#prompt-input').value = promptText;
+  closeTopLayer($('#dlg-trace'));
+  switchTab('chat');
+  $('#prompt-input').focus();
+  showToast('Trace loaded into Chat — press Enter to replay!', 'ok');
+});
+$('#btn-clear-traces')?.addEventListener('click', async () => {
+  await fetch(originUrl + '/kiln/traces', { method: 'DELETE' });
+  refreshDashboard();
+});
+
+// Parallel Batch Runner UI
+let lastBatchJob = null;
+$('#btn-run-batch')?.addEventListener('click', async () => {
+  const model = $('#batch-model')?.value;
+  const lines = ($('#batch-prompts')?.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  if (!model || !lines.length) { showToast('Pick a model and enter at least 1 prompt line', 'err'); return; }
+  const btn = $('#btn-run-batch');
+  const stEl = $('#batch-status');
+  const resEl = $('#batch-results');
+  btn.disabled = true; btn.textContent = 'Running…';
+  stEl.textContent = `Launching ${lines.length} prompts across ${$('#batch-conc')?.value || 4} parallel slots…`;
+  resEl.style.display = 'flex';
+  resEl.replaceChildren();
+  try {
+    const created = await fetch(originUrl + '/v1/batches', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        system: ($('#batch-sys')?.value || '').trim() || null,
+        concurrency: parseInt($('#batch-conc')?.value || '4', 10) || 4,
+        requests: lines.map((p, i) => ({ custom_id: `item-${i + 1}`, prompt: p })),
+      }),
+    }).then(x => x.json());
+    if (created.error) throw new Error(created.error.message || 'Batch creation failed');
+    const poll = async () => {
+      const job = await fetch(`${originUrl}/v1/batches/${encodeURIComponent(created.id)}`).then(x => x.json());
+      lastBatchJob = job;
+      const totP = (job.total_prompt_tokens || 0) + (job.total_cached_tokens || 0);
+      const kvPct = totP > 0 ? ((job.total_cached_tokens / totP) * 100).toFixed(0) : '0';
+      stEl.textContent = `${job.status} · ${job.completed}/${job.total} done (${job.failed} err) · KV ${kvPct}% · ${((job.elapsed_ms || 0) / 1000).toFixed(1)}s`;
+      resEl.replaceChildren();
+      for (const item of (job.results || [])) {
+        const box = document.createElement('div');
+        box.style.cssText = 'padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);font-size:12px';
+        const hd = document.createElement('div'); hd.className = 'row between';
+        const idSp = document.createElement('strong'); idSp.style.fontFamily = 'var(--mono)'; idSp.textContent = `${item.custom_id} · ${item.wall_ms}ms · ${item.cached_tokens} cached`;
+        const okSp = document.createElement('span'); okSp.style.color = item.status === 'completed' ? 'var(--ok)' : 'var(--err)'; okSp.textContent = item.status;
+        hd.append(idSp, okSp);
+        const bd = document.createElement('div'); bd.style.cssText = 'color:var(--text-dim);margin-top:4px;white-space:pre-wrap';
+        bd.textContent = item.error || item.content;
+        box.append(hd, bd);
+        resEl.appendChild(box);
+      }
+      if (job.status === 'in_progress' || job.status === 'cancelling') {
+        setTimeout(poll, 700);
+      } else {
+        btn.disabled = false; btn.textContent = '▶ Run Batch';
+        if ($('#btn-batch-export')) $('#btn-batch-export').style.display = 'inline-flex';
+        refreshDashboard();
+      }
+    };
+    poll();
+  } catch (e) {
+    stEl.textContent = 'Error: ' + e.message;
+    btn.disabled = false; btn.textContent = '▶ Run Batch';
+  }
+});
+$('#btn-batch-export')?.addEventListener('click', () => {
+  if (!lastBatchJob?.results?.length) return;
+  const jsonl = lastBatchJob.results.map(r => JSON.stringify(r)).join('\n') + '\n';
+  const blob = new Blob([jsonl], { type: 'application/x-ndjson' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${lastBatchJob.id}.jsonl`;
+  a.click();
+});
+
+// One-click Draft Speculative Speedup Benchmark inside Model Tuner
+$('#btn-tune-draft-bench')?.addEventListener('click', async () => {
+  const draft = ($('#t-draft')?.value || $('#t-draft-select')?.value || '').trim();
+  if (!tuningModel || !draft) { showToast('Select a draft model first', 'err'); return; }
+  const btn = $('#btn-tune-draft-bench');
+  const out = $('#tune-draft-result');
+  btn.disabled = true; btn.textContent = 'Testing…';
+  out.style.display = 'block';
+  out.style.color = 'var(--fire-1)';
+  out.textContent = `Benchmarking ${tuningModel} baseline vs +${draft} draft…`;
+  try {
+    const r = await fetch(originUrl + '/kiln/benchmark/draft', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: tuningModel, draft_model: draft, apply_if_faster: false }),
+    }).then(x => x.json());
+    if (r.error) throw new Error(r.error.message || 'Draft benchmark failed');
+    out.style.color = r.recommended ? 'var(--ok)' : 'var(--text-dim)';
+    out.textContent = `Baseline ${r.baseline_tps} t/s → Draft ${r.draft_tps} t/s (${r.speedup}× · ${r.draft_accept_pct}% accepted) ${r.recommended ? '✓ Faster — click Save to keep!' : '· No speedup on this pair'}`;
+  } catch (e) {
+    out.style.color = 'var(--err)';
+    out.textContent = 'Draft benchmark error: ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '⚡ Test Draft';
+  }
+});
 
 $('#btn-copy-mcp-cfg')?.addEventListener('click', () => {
   const cfg = JSON.stringify({

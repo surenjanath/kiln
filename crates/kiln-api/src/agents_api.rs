@@ -744,9 +744,10 @@ pub struct ServerConfigReq {
     pub default_model: Option<String>,
     pub preload_default: Option<bool>,
     pub allow_shell_exec: Option<bool>,
+    pub response_cache: Option<bool>,
 }
 
-/// `PUT /kiln/config/server` — set persistent server settings (`default_model`, `preload`, `allow_shell_exec`) in `kiln.toml`.
+/// `PUT /kiln/config/server` — set persistent server settings (`default_model`, `preload`, `allow_shell_exec`, `response_cache`) in `kiln.toml`.
 pub async fn update_server_config(
     State(st): State<Arc<AppState>>,
     Json(req): Json<ServerConfigReq>,
@@ -756,22 +757,107 @@ pub async fn update_server_config(
             return oai_error(StatusCode::BAD_REQUEST, "sandbox_unavailable", reason);
         }
     }
-    let cfg = st.sup.set_server_defaults(
+    let mut cfg = st.sup.set_server_defaults(
         req.default_model.clone(),
         req.preload_default,
         req.allow_shell_exec,
     );
+    if let Some(rc) = req.response_cache {
+        cfg = st.sup.set_response_cache(rc);
+    }
     let path = &st.config_path;
     let saved = cfg.save(path).is_ok();
     Json(json!({
         "default_model": cfg.server.default_model,
         "preload": cfg.server.preload,
         "allow_shell_exec": cfg.server.allow_shell_exec,
+        "response_cache": cfg.server.response_cache,
         "saved": saved,
         "path": path,
         "config": cfg,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct RemotesReq {
+    pub remotes: std::collections::BTreeMap<String, kiln_core::RemoteBackendConfig>,
+}
+
+/// `PUT /kiln/config/remotes` — configure multi-machine LAN / remote OpenAI backends in `kiln.toml`.
+pub async fn update_remotes(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<RemotesReq>,
+) -> Response {
+    let cfg = st.sup.set_remotes(req.remotes);
+    let path = &st.config_path;
+    let saved = cfg.save(path).is_ok();
+    Json(json!({
+        "remotes": cfg.remotes,
+        "saved": saved,
+        "path": path,
+        "config": cfg,
+    }))
+    .into_response()
+}
+
+/// `POST /kiln/warm-prefix` — background non-blocking pre-warm of a system prompt / Gem prefix
+/// into an idle slot + NVMe cache while the user types, cutting first-turn TTFT to near zero.
+pub async fn warm_prefix(State(st): State<Arc<AppState>>, Json(req): Json<Value>) -> Response {
+    let model_name = req.get("model").and_then(Value::as_str).unwrap_or("smart");
+    let system = req
+        .get("system")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if system.len() < 200 {
+        return Json(json!({"scheduled": false, "reason": "system prompt too short to cache"}))
+            .into_response();
+    }
+    let Some((model, agent, _)) = st.resolve_with_agent_for_req(model_name, None).await else {
+        return oai_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("model '{model_name}' not found"),
+        );
+    };
+    if model.backend != kiln_core::BackendKind::LlamaCpp {
+        return Json(
+            json!({"scheduled": false, "reason": "only llama_cpp supports KV slot pre-warming"}),
+        )
+        .into_response();
+    }
+    let full_sys = match agent {
+        Some(a) => a.full_system_prompt(),
+        None => system,
+    };
+    let tools = req.get("tools").cloned();
+    let st_bg = st.clone();
+    let m_name = model.name.clone();
+    tokio::spawn(async move {
+        if let Ok(lease) = st_bg.sup.acquire(&model).await {
+            let mut synth = json!({
+                "model": model.name,
+                "messages": [
+                    {"role": "system", "content": full_sys},
+                    {"role": "user", "content": "Ready?"}
+                ]
+            });
+            if let Some(t) = tools {
+                synth["tools"] = t;
+            }
+            if let Some(plan) = slot_cache::plan_from_chat(&synth) {
+                if plan.shared.is_some() {
+                    let _g = lease
+                        .router
+                        .prepare(&st_bg.client, &lease.base_url(), &plan)
+                        .await;
+                }
+            }
+        }
+    });
+    Json(json!({"scheduled": true, "model": m_name})).into_response()
 }
 
 #[derive(Deserialize)]

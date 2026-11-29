@@ -19,6 +19,20 @@ pub enum Source {
     Ollama,
     Folder,
     HuggingFace,
+    Remote,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendKind {
+    #[default]
+    LlamaCpp,
+    /// Ollama per-tensor MLX/safetensors model served via Ollama's native Apple Silicon MLX runtime.
+    OllamaMlx,
+    /// Hugging Face MLX directory served via `mlx_lm.server`.
+    MlxLm,
+    /// Remote OpenAI-compatible Kiln/vLLM/Ollama worker configured under `[remotes]` in `kiln.toml`.
+    Remote,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,8 +40,15 @@ pub struct Model {
     /// Name clients use: `gpt-oss:20b`, `user/model:tag`, or `hf:org/repo/file.gguf`.
     pub name: String,
     pub source: Source,
-    /// Path to the GGUF (first shard for split files). None when not servable.
+    /// Which serving engine powers this model (`llama_cpp`, `ollama_mlx`, `mlx_lm`, or `remote`).
+    pub backend: BackendKind,
+    /// Path to the GGUF (first shard for split files) or HF MLX snapshot directory.
     pub path: Option<PathBuf>,
+    /// Optional remote OpenAI base URL (for `BackendKind::Remote`).
+    pub remote_url: Option<String>,
+    /// Optional remote bearer API key (never serialized to HTTP responses).
+    #[serde(skip_serializing)]
+    pub remote_api_key: Option<String>,
     /// Vision projector (Ollama `image.projector` layer), passed as `--mmproj`.
     pub projector: Option<PathBuf>,
     /// Ollama `params` layer (default options such as stop, temperature), if any.
@@ -38,13 +59,20 @@ pub struct Model {
     /// Ollama manifest digest, or empty.
     pub digest: String,
     pub modified: Option<std::time::SystemTime>,
-    /// Why kiln cannot serve this model (MLX, safetensors, missing blob, ...).
+    /// Why kiln cannot serve this model (missing blob, corrupt file, ...).
     pub unservable: Option<String>,
 }
 
 impl Model {
     pub fn servable(&self) -> bool {
-        self.unservable.is_none() && self.path.is_some()
+        if self.unservable.is_some() {
+            return false;
+        }
+        match self.backend {
+            BackendKind::LlamaCpp | BackendKind::MlxLm => self.path.is_some(),
+            BackendKind::OllamaMlx => true,
+            BackendKind::Remote => self.remote_url.is_some(),
+        }
     }
 }
 
@@ -191,7 +219,10 @@ fn empty(
     Model {
         name,
         source,
+        backend: BackendKind::LlamaCpp,
         path: None,
+        remote_url: None,
+        remote_api_key: None,
         projector: None,
         params: None,
         system: None,
@@ -231,13 +262,15 @@ fn from_manifest(
         }
         None => {
             let fmt = man.format.as_deref().unwrap_or("");
-            m.unservable = Some(if man.layers.iter().any(|l| l.media_type == MT_TENSOR) {
-                "MLX/safetensors format (per-tensor layers); llama.cpp needs GGUF".into()
+            if man.layers.iter().any(|l| l.media_type == MT_TENSOR) {
+                // Ollama native Apple Silicon MLX / per-tensor safetensors model!
+                // Kiln serves it seamlessly through the local Ollama MLX runtime (:11434).
+                m.backend = BackendKind::OllamaMlx;
             } else if !fmt.is_empty() && fmt != "gguf" {
-                format!("format {fmt} is not GGUF")
+                m.unservable = Some(format!("format {fmt} is not GGUF"));
             } else {
-                "manifest has no model layer".into()
-            });
+                m.unservable = Some("manifest has no model layer".into());
+            }
         }
     }
     m
@@ -355,12 +388,58 @@ fn scan_hf(hub: &Path) -> Vec<Model> {
             .max_by_key(|s| s.metadata().and_then(|m| m.modified()).ok());
         let Some(snap) = newest else { continue };
         let snap = snap.path();
-        out.extend(scan_gguf_dir(&snap, Source::HuggingFace, |p| {
+        let ggufs = scan_gguf_dir(&snap, Source::HuggingFace, |p| {
             let base = file_model_name(&snap, p);
             format!("hf:{repo}/{}", base.trim_start_matches("file:"))
-        }));
+        });
+        if !ggufs.is_empty() {
+            out.extend(ggufs);
+        } else if let Some(mlx) = scan_hf_mlx_dir(&snap, &repo) {
+            out.push(mlx);
+        }
     }
     out
+}
+
+/// Detect a Hugging Face MLX safetensors snapshot directory (`config.json` + `*.safetensors` + MLX marker).
+fn scan_hf_mlx_dir(snap: &Path, repo: &str) -> Option<Model> {
+    let cfg_path = snap.join("config.json");
+    if !cfg_path.is_file() {
+        return None;
+    }
+    let repo_lower = repo.to_ascii_lowercase();
+    let cfg_text = fs::read_to_string(&cfg_path).ok()?;
+    let is_mlx = repo_lower.contains("mlx")
+        || cfg_text.contains("\"quantization\"")
+        || cfg_text.contains("mlx");
+    if !is_mlx {
+        return None;
+    }
+    let mut size = 0u64;
+    let mut has_weights = false;
+    for ent in fs::read_dir(snap).ok()?.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|x| x.to_str()) == Some("safetensors") {
+            has_weights = true;
+            if let Ok(md) = fs::metadata(&p) {
+                size += md.len();
+            }
+        }
+    }
+    if !has_weights {
+        return None;
+    }
+    let modified = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+    let mut m = empty(
+        format!("mlx:{repo}"),
+        Source::HuggingFace,
+        String::new(),
+        modified,
+    );
+    m.backend = BackendKind::MlxLm;
+    m.path = Some(snap.to_path_buf());
+    m.size = size;
+    Some(m)
 }
 
 /// Files under `dir`, at most `depth` levels deep, following symlinks (HF snapshots are symlinks).
@@ -540,8 +619,8 @@ mod tests {
         assert_eq!(g.size, 120);
 
         let mlx = &reg.models["gemma4:26b-mlx"];
-        assert!(!mlx.servable());
-        assert!(mlx.unservable.as_ref().unwrap().contains("MLX"));
+        assert!(mlx.servable());
+        assert_eq!(mlx.backend, BackendKind::OllamaMlx);
         assert!(reg.models["broken:latest"]
             .unservable
             .as_ref()

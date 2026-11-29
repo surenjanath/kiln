@@ -9,6 +9,8 @@
 #[cfg(feature = "studio")]
 pub mod agents_api;
 pub mod anthropic;
+pub mod audio;
+pub mod batches;
 #[cfg(feature = "studio")]
 pub mod bench_tune;
 #[cfg(feature = "studio")]
@@ -18,6 +20,7 @@ pub mod extras;
 pub mod hf_pull;
 #[cfg(feature = "studio")]
 pub mod mcp;
+pub mod mlx_remote;
 pub mod ollama;
 #[cfg(feature = "studio")]
 pub mod rag_api;
@@ -28,6 +31,7 @@ pub mod responses;
 pub mod sandbox;
 pub mod security;
 pub mod think;
+pub mod traces;
 pub mod version;
 #[cfg(feature = "studio")]
 pub mod web_assets;
@@ -44,8 +48,9 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use kiln_core::config::{home_dir, Config};
 use kiln_core::{
-    gguf, prefetch, resolve_model_with_routing, slot_cache, Agent, AgentStore, EmbedCache, KbStore,
-    Model, Registry, Roots, RouteMatch, Supervisor, VIRTUAL_TIERS,
+    gguf, prefetch, resolve_model_with_routing, slot_cache, Agent, AgentStore, BackendKind,
+    EmbedCache, KbStore, Model, Registry, ResponseCache, Roots, RouteMatch, Supervisor,
+    VIRTUAL_TIERS,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -79,6 +84,9 @@ pub struct AppState {
     pub agents: AgentStore,
     pub kb: KbStore,
     pub embed_cache: EmbedCache,
+    pub response_cache: ResponseCache,
+    pub traces: traces::TraceStore,
+    pub batches: batches::BatchManager,
     pub config_path: std::path::PathBuf,
     pub chats_path: std::path::PathBuf,
     #[cfg(feature = "studio")]
@@ -150,6 +158,9 @@ impl AppState {
             agents,
             kb,
             embed_cache: EmbedCache::default(),
+            response_cache: ResponseCache::default(),
+            traces: traces::TraceStore::default(),
+            batches: batches::BatchManager::default(),
             config_path,
             chats_path,
             #[cfg(feature = "studio")]
@@ -308,6 +319,19 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/detokenize", post(extras::v1_detokenize))
         .route("/v1/infill", post(extras::v1_infill))
         .route("/infill", post(extras::v1_infill))
+        // Local Voice API (`/v1/audio/speech` & `/v1/audio/transcriptions`)
+        .route("/v1/audio/speech", post(audio::v1_audio_speech))
+        .route(
+            "/v1/audio/transcriptions",
+            post(audio::v1_audio_transcriptions),
+        )
+        // OpenAI-compatible Parallel Batch Runner (`/v1/batches`)
+        .route(
+            "/v1/batches",
+            get(batches::list_batches).post(batches::create_batch),
+        )
+        .route("/v1/batches/{id}", get(batches::get_batch))
+        .route("/v1/batches/{id}/cancel", post(batches::cancel_batch))
         // OpenAI Responses API (`/v1/responses`) & Anthropic Messages API (`/v1/messages`)
         .route("/v1/responses", post(responses::v1_responses))
         .route("/v1/messages", post(anthropic::v1_messages))
@@ -338,7 +362,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/cache", get(kiln_cache_list).delete(kiln_cache_clear))
         .route("/kiln/stop", post(kiln_stop))
         .route("/kiln/stop-all", post(kiln_stop_all))
-        .route("/kiln/warm", post(kiln_warm));
+        .route("/kiln/warm", post(kiln_warm))
+        .route(
+            "/kiln/traces",
+            get(traces::list_traces).delete(traces::clear_traces),
+        )
+        .route("/kiln/traces/{id}", get(traces::get_trace))
+        .route("/kiln/audio/capabilities", get(audio::capabilities));
 
     #[cfg(feature = "studio")]
     let app = base
@@ -374,7 +404,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/config/server", put(agents_api::update_server_config))
         .route("/kiln/config/model", put(agents_api::update_model_config))
         .route("/kiln/config/aliases", put(agents_api::update_aliases))
+        .route("/kiln/config/remotes", put(agents_api::update_remotes))
+        .route("/kiln/warm-prefix", post(agents_api::warm_prefix))
         .route("/kiln/benchmark/tune", post(bench_tune::benchmark_tune))
+        .route("/kiln/benchmark/draft", post(bench_tune::benchmark_draft))
         .route(
             "/kiln/sandbox",
             get(sandbox::list_sandboxes).post(sandbox::create_sandbox),
@@ -554,6 +587,14 @@ async fn v1_models(State(st): State<Arc<AppState>>) -> Json<Value> {
             );
         }
     }
+    for (worker, rc) in &cfg.remotes {
+        for rm in &rc.models {
+            let full = format!("remote:{worker}/{rm}");
+            if seen.insert(full.clone()) {
+                data.push(json!({"id": full, "object": "model", "created": 0, "owned_by": format!("kiln-remote:{worker}")}));
+            }
+        }
+    }
     // Expose Custom Gems as virtual OpenAI models (`gem:<id>`) so any external agent can call them!
     for a in st.agents.list() {
         data.push(json!({"id": format!("gem:{}", a.id), "object": "model", "created": a.updated_at, "owned_by": "kiln-gem"}));
@@ -607,6 +648,65 @@ async fn proxy(
     #[cfg(not(feature = "studio"))]
     let _ = &resolved_agent;
     let stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let (prompt_preview, orig_msgs) = traces::summarize_request_prompt(&req);
+
+    // Opt-in deterministic response cache (`server.response_cache = true` or `X-Kiln-Cache: true`).
+    let header_cache = headers
+        .get("x-kiln-cache")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+    let use_resp_cache =
+        !stream && (header_cache || st.sup.config_snapshot().server.response_cache);
+    let resp_cache_key = if use_resp_cache {
+        ResponseCache::cache_key_for_request(&model.name, &req)
+    } else {
+        None
+    };
+    if let Some(ref key) = resp_cache_key {
+        if let Some(cached_bytes) = st.response_cache.get(key) {
+            let wall_ms = t0.elapsed().as_millis() as u64;
+            let resp_prev = serde_json::from_slice::<Value>(&cached_bytes)
+                .ok()
+                .map(|v| traces::summarize_response_body(&v))
+                .unwrap_or_default();
+            st.traces.record(
+                &model.name,
+                mlx_remote::backend_label(model.backend),
+                path,
+                -1,
+                routed_via.clone(),
+                Some("response_cache".into()),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                wall_ms,
+                prompt_preview,
+                resp_prev,
+                orig_msgs,
+            );
+            let mut out = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-kiln-response-cache", "HIT");
+            if let Some(ref via) = routed_via {
+                out = out
+                    .header("x-kiln-routed-model", &model.name)
+                    .header("x-kiln-route-via", via);
+            }
+            return out
+                .body(Body::from(cached_bytes))
+                .unwrap_or_else(|_| Response::new(Body::empty()));
+        }
+    }
+
+    // Dispatch non-llama.cpp backends (Ollama native Apple Silicon MLX, Remote LAN workers, HF MLX).
+    if model.backend != BackendKind::LlamaCpp {
+        return mlx_remote::proxy_external_openai(&st, &model, req, path, routed_via, t0).await;
+    }
+
     let lease = match st.sup.acquire(&model).await {
         Ok(l) => l,
         Err(e) => {
@@ -697,18 +797,31 @@ async fn proxy(
             }
         };
         if status.is_success() && path != "/v1/embeddings" {
+            if let Some(ref key) = resp_cache_key {
+                st.response_cache.put(key.clone(), bytes.to_vec());
+            }
             if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                let (pn, cn, en, _, ems, da, dt) = extract_timings(&v);
+                let (pn, cn, en, pms, ems, da, dt) = extract_timings(&v);
                 lease.router.telemetry.record(pn, cn, en, ems, da, dt);
-                st.record_request(
+                let wall_ms = t0.elapsed().as_millis() as u64;
+                st.record_request(&model.name, path, slot_id, pn, cn, en, ems, wall_ms);
+                st.traces.record(
                     &model.name,
+                    "llama_cpp",
                     path,
                     slot_id,
+                    routed_via.clone(),
+                    None,
                     pn,
                     cn,
                     en,
-                    ems,
-                    t0.elapsed().as_millis() as u64,
+                    load_ms as u64,
+                    pms as u64,
+                    ems as u64,
+                    wall_ms,
+                    prompt_preview,
+                    traces::summarize_response_body(&v),
+                    orig_msgs,
                 );
                 let tps = if ems > 0.0 {
                     en as f64 / (ems / 1000.0)
@@ -733,6 +846,9 @@ async fn proxy(
         }
         drop(slot_guard);
         drop(lease);
+        if resp_cache_key.is_some() {
+            out = out.header("x-kiln-response-cache", "MISS");
+        }
         return out.body(Body::from(bytes)).unwrap_or_else(|e| {
             oai_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -743,7 +859,7 @@ async fn proxy(
     }
 
     // Streaming: forward chunk by chunk immediately (N2, zero buffering), while keeping Lease & SlotGuard
-    // alive until stream end and capturing final timings when present.
+    // alive until stream end and capturing final timings + trace preview when present.
     tracing::info!(
         target: "kiln::request",
         model = %model.name,
@@ -758,19 +874,30 @@ async fn proxy(
     let model_name = model.name.clone();
     let telemetry = lease.router.telemetry.clone();
     let st_rec = st.clone();
+    let routed_trace = routed_via.clone();
+    let mut streamed_text = String::new();
     let body_stream = resp.bytes_stream().map(move |chunk| {
         let _held_lease = &lease;
         let _held_slot = &slot_guard;
         match chunk {
             Ok(b) => {
-                // Lightweight check for final llama-server SSE timings event without buffering.
-                if b.windows(9).any(|w| w == b"\"timings\"") {
-                    for line in String::from_utf8_lossy(&b).lines() {
+                let s = String::from_utf8_lossy(&b);
+                if streamed_text.len() < 4096 || b.windows(9).any(|w| w == b"\"timings\"") {
+                    for line in s.lines() {
                         if let Some(data) = line.trim().strip_prefix("data:").map(str::trim) {
                             if let Ok(v) = serde_json::from_str::<Value>(data) {
+                                if streamed_text.len() < 4096 {
+                                    if let Some(delta) = v
+                                        .pointer("/choices/0/delta/content")
+                                        .and_then(Value::as_str)
+                                    {
+                                        streamed_text.push_str(delta);
+                                    }
+                                }
                                 if v.get("timings").is_some() {
-                                    let (pn, cn, en, _, ems, da, dt) = extract_timings(&v);
+                                    let (pn, cn, en, pms, ems, da, dt) = extract_timings(&v);
                                     telemetry.record(pn, cn, en, ems, da, dt);
+                                    let wall_ms = t0.elapsed().as_millis() as u64;
                                     st_rec.record_request(
                                         &model_name,
                                         path,
@@ -779,7 +906,25 @@ async fn proxy(
                                         cn,
                                         en,
                                         ems,
-                                        t0.elapsed().as_millis() as u64,
+                                        wall_ms,
+                                    );
+                                    st_rec.traces.record(
+                                        &model_name,
+                                        "llama_cpp",
+                                        path,
+                                        slot_id,
+                                        routed_trace.clone(),
+                                        None,
+                                        pn,
+                                        cn,
+                                        en,
+                                        load_ms as u64,
+                                        pms as u64,
+                                        ems as u64,
+                                        wall_ms,
+                                        prompt_preview.clone(),
+                                        streamed_text.clone(),
+                                        orig_msgs.clone(),
                                     );
                                 }
                             }
@@ -841,7 +986,10 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
         "releases_url": version::RELEASES_URL,
         "default_model": cfg.server.default_model,
         "aliases": cfg.aliases,
+        "remotes": cfg.remotes.keys().collect::<Vec<_>>(),
         "embed_cache": st.embed_cache.snapshot(),
+        "response_cache": st.response_cache.snapshot(),
+        "response_cache_enabled": cfg.server.response_cache,
         "power": detect_power_status(),
         "uptime_secs": st.started.elapsed().as_secs(),
         "llama_server": st.sup.llama,
@@ -898,11 +1046,17 @@ async fn kiln_models(State(st): State<Arc<AppState>>) -> Json<Value> {
             json!({
                 "name": m.name,
                 "source": m.source,
+                "backend": m.backend,
                 "size": m.size,
                 "servable": m.servable(),
                 "loaded": loaded_names.contains(&m.name),
                 "unservable": m.unservable,
-                "arch": meta.as_ref().and_then(|g| g.architecture()),
+                "arch": meta.as_ref().and_then(|g| g.architecture()).or(match m.backend {
+                    BackendKind::OllamaMlx => Some("mlx"),
+                    BackendKind::MlxLm => Some("mlx-hf"),
+                    BackendKind::Remote => Some("remote"),
+                    BackendKind::LlamaCpp => None,
+                }),
                 "quant": meta.as_ref().and_then(|g| g.quantization_label()),
                 "context_length": meta.as_ref().and_then(|g| g.context_length()),
                 "supports_thinking": meta.as_ref().is_some_and(|g| g.supports_thinking()),
@@ -952,11 +1106,15 @@ async fn prometheus_metrics(State(st): State<Arc<AppState>>) -> Response {
         st.sup.budget()
     ));
     let ec = st.embed_cache.snapshot();
+    let rc = st.response_cache.snapshot();
     out.push_str(&format!(
         "kiln_embed_cache_entries {}\n\
          kiln_embed_cache_hits_total {}\n\
-         kiln_embed_cache_misses_total {}\n",
-        ec.entries, ec.hits, ec.misses
+         kiln_embed_cache_misses_total {}\n\
+         kiln_response_cache_entries {}\n\
+         kiln_response_cache_hits_total {}\n\
+         kiln_response_cache_misses_total {}\n",
+        ec.entries, ec.hits, ec.misses, rc.entries, rc.hits, rc.misses
     ));
     for b in &backends {
         let lbl = b.model.replace('\\', "\\\\").replace('"', "\\\"");

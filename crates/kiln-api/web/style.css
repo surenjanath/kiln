@@ -454,11 +454,15 @@ details.tool-box summary { cursor: pointer; font-weight: 600; color: var(--info)
 .slot-pill.busy { border-color: var(--fire-2); color: var(--fire-1); background: color-mix(in srgb, var(--fire-2) 18%, transparent); }
 
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th, td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
 td.mono { font-family: var(--mono); }
 td.nowrap { white-space: nowrap; }
-td.truncate { max-width: 185px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.truncate { max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl-acts { display: flex; align-items: center; gap: 4px; }
+.tbl-acts .btn.sm { padding: 3px 6px; font-size: 11px; }
+tr.trace-row { cursor: pointer; transition: background .12s; }
+tr.trace-row:hover { background: color-mix(in srgb, var(--fire-2) 10%, var(--bg-hover)); }
 
 .arena-out, .swarm-out {
   min-height: 220px; max-height: 460px; overflow-y: auto; background: var(--bg);

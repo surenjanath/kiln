@@ -475,6 +475,28 @@ impl Supervisor {
         cfg.clone()
     }
 
+    pub fn set_remotes(
+        &self,
+        remotes: std::collections::BTreeMap<String, crate::config::RemoteBackendConfig>,
+    ) -> Config {
+        let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+        cfg.remotes = remotes
+            .into_iter()
+            .filter_map(|(k, mut v)| {
+                let k = k.trim().to_string();
+                v.url = v.url.trim().trim_end_matches('/').to_string();
+                (!k.is_empty() && !v.url.is_empty()).then_some((k, v))
+            })
+            .collect();
+        cfg.clone()
+    }
+
+    pub fn set_response_cache(&self, enabled: bool) -> Config {
+        let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+        cfg.server.response_cache = enabled;
+        cfg.clone()
+    }
+
     pub fn set_aliases(&self, aliases: std::collections::BTreeMap<String, String>) -> Config {
         let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
         cfg.aliases = aliases

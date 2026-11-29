@@ -23,6 +23,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteBackendConfig {
+    /// OpenAI-compatible base URL (e.g. `http://192.168.1.50:11435/v1` or `http://mac-studio.local:11435/v1`).
+    pub url: String,
+    /// Optional Bearer API key / Kiln token for authenticating to the remote worker.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Models exposed by this remote worker (also reachable as `remote:<name>/<model>`).
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -33,6 +46,9 @@ pub struct Config {
     /// Custom model aliases (e.g. `"gpt-4o" = "ornith:35b"`, `"claude-sonnet-4" = "qwen2.5:14b-instruct"`).
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
+    /// Multi-machine LAN / remote OpenAI-compatible backends (e.g. `[remotes.macstudio]`).
+    #[serde(default)]
+    pub remotes: BTreeMap<String, RemoteBackendConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,6 +84,13 @@ pub struct ServerConfig {
     /// Optional: automatically pair compatible smaller local GGUF draft models for speculative decoding.
     #[serde(default)]
     pub auto_draft: bool,
+    /// Opt-in deterministic (`temperature == 0`) response LRU cache for non-streaming requests.
+    #[serde(default)]
+    pub response_cache: bool,
+    /// Local Ollama base URL used to serve Ollama per-tensor MLX models (default `http://127.0.0.1:11434`).
+    pub ollama_url: Option<String>,
+    /// Optional path to Python executable with `mlx_lm` installed for HF MLX models.
+    pub mlx_python: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -139,11 +139,15 @@ fn is_embedding_model(m: &Model) -> bool {
     is_emb
 }
 
+fn is_auto_routable(m: &Model) -> bool {
+    m.servable() && m.backend == crate::registry::BackendKind::LlamaCpp && !is_embedding_model(m)
+}
+
 fn pick_fast(reg: &Registry) -> Option<Model> {
     let mut chat: Vec<&Model> = reg
         .models
         .values()
-        .filter(|m| m.servable() && !is_embedding_model(m))
+        .filter(|m| is_auto_routable(m))
         .collect();
     if chat.is_empty() {
         return None;
@@ -177,13 +181,13 @@ fn pick_smart(reg: &Registry, cfg: &Config, budget_bytes: u64) -> Option<Model> 
     let mut chat: Vec<&Model> = reg
         .models
         .values()
-        .filter(|m| m.servable() && !is_embedding_model(m) && m.size <= budget_bytes)
+        .filter(|m| is_auto_routable(m) && m.size <= budget_bytes)
         .collect();
     if chat.is_empty() {
         chat = reg
             .models
             .values()
-            .filter(|m| m.servable() && !is_embedding_model(m))
+            .filter(|m| is_auto_routable(m))
             .collect();
     }
     // Prefer MoE / larger capable models within memory budget.
@@ -196,7 +200,7 @@ fn pick_code(reg: &Registry, cfg: &Config, budget_bytes: u64) -> Option<Model> {
         .models
         .values()
         .filter(|m| {
-            if !m.servable() || is_embedding_model(m) || m.size > budget_bytes {
+            if !is_auto_routable(m) || m.size > budget_bytes {
                 return false;
             }
             let l = m.name.to_ascii_lowercase();
@@ -265,6 +269,58 @@ pub fn resolve_model_with_routing(
         });
     }
 
+    // 2b. Remote worker routing (`remote:<worker>/<model>` or configured model in `[remotes]`).
+    if let Some(rest) = trimmed.strip_prefix("remote:") {
+        if let Some((worker, rmodel)) = rest.split_once('/') {
+            if let Some(rc) = cfg.remotes.get(worker) {
+                return Some(RouteMatch {
+                    model: Model {
+                        name: rmodel.to_string(),
+                        source: crate::registry::Source::Remote,
+                        backend: crate::registry::BackendKind::Remote,
+                        path: None,
+                        remote_url: Some(rc.url.clone()),
+                        remote_api_key: rc.api_key.clone(),
+                        projector: None,
+                        params: None,
+                        system: None,
+                        template: None,
+                        size: 0,
+                        digest: String::new(),
+                        modified: None,
+                        unservable: None,
+                    },
+                    requested: trimmed.to_string(),
+                    routed_via: Some(format!("remote:{worker}")),
+                });
+            }
+        }
+    }
+    for (worker, rc) in &cfg.remotes {
+        if rc.models.iter().any(|m| m == trimmed) {
+            return Some(RouteMatch {
+                model: Model {
+                    name: trimmed.to_string(),
+                    source: crate::registry::Source::Remote,
+                    backend: crate::registry::BackendKind::Remote,
+                    path: None,
+                    remote_url: Some(rc.url.clone()),
+                    remote_api_key: rc.api_key.clone(),
+                    projector: None,
+                    params: None,
+                    system: None,
+                    template: None,
+                    size: 0,
+                    digest: String::new(),
+                    modified: None,
+                    unservable: None,
+                },
+                requested: trimmed.to_string(),
+                routed_via: Some(format!("remote:{worker}")),
+            });
+        }
+    }
+
     // 3. Built-in smart virtual tiers.
     let lower = trimmed.to_ascii_lowercase();
     match lower.as_str() {
@@ -321,7 +377,10 @@ mod tests {
         Model {
             name: name.into(),
             source: Source::Ollama,
+            backend: crate::registry::BackendKind::LlamaCpp,
             path: Some(PathBuf::from(format!("/tmp/{name}.gguf"))),
+            remote_url: None,
+            remote_api_key: None,
             projector: None,
             params: None,
             system: None,

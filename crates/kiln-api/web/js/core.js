@@ -295,6 +295,7 @@ function renderThemeGrid() {
   }
 }
 let serverAliases = {};
+let serverRemotes = {};
 async function loadServerAliases() {
   const list = $('#pref-alias-list');
   const sel = $('#pref-alias-to');
@@ -302,13 +303,67 @@ async function loadServerAliases() {
   try {
     const cfg = await fetch(originUrl + '/kiln/config').then(x => x.json());
     serverAliases = cfg.config?.aliases || {};
+    serverRemotes = cfg.config?.remotes || {};
   } catch {}
   sel.replaceChildren();
   for (const m of allModels.filter(x => x.servable)) {
     sel.add(new Option(m.name, m.name));
   }
   renderServerAliases();
+  renderServerRemotes();
 }
+function renderServerRemotes() {
+  const list = $('#pref-remote-list'); if (!list) return;
+  list.replaceChildren();
+  const entries = Object.entries(serverRemotes);
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:11.5px;color:var(--text-muted)';
+    empty.textContent = 'No remote workers yet. Add another Mac/GPU running Kiln/vLLM on your LAN.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const [name, rc] of entries) {
+    const row = document.createElement('div');
+    row.className = 'row between';
+    row.style.cssText = 'padding:4px 8px;border-radius:7px;background:var(--bg-card);border:1px solid var(--border);font-family:var(--mono);font-size:11.5px';
+    const txt = document.createElement('span');
+    txt.textContent = `${name} · ${rc.url}` + (rc.models?.length ? ` (${rc.models.join(', ')})` : '');
+    const del = document.createElement('button');
+    del.className = 'btn sm danger';
+    del.textContent = '×';
+    del.onclick = async () => {
+      const next = { ...serverRemotes };
+      delete next[name];
+      await saveServerRemotes(next);
+    };
+    row.append(txt, del);
+    list.appendChild(row);
+  }
+}
+async function saveServerRemotes(next) {
+  try {
+    const r = await fetch(originUrl + '/kiln/config/remotes', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ remotes: next }),
+    }).then(x => x.json());
+    if (r.error) { showToast(r.error.message || 'Remote save failed', 'err'); return; }
+    serverRemotes = r.remotes || next;
+    renderServerRemotes();
+    showToast('Remote workers saved to kiln.toml', 'ok');
+  } catch (e) { showToast('Remote save error: ' + e.message, 'err'); }
+}
+$('#btn-pref-remote-add')?.addEventListener('click', async () => {
+  const name = ($('#pref-remote-name')?.value || '').trim();
+  const url = ($('#pref-remote-url')?.value || '').trim();
+  const models = ($('#pref-remote-models')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (!name || !url) { showToast('Enter worker name and URL', 'err'); return; }
+  await saveServerRemotes({ ...serverRemotes, [name]: { url, api_key: null, models } });
+  if ($('#pref-remote-name')) $('#pref-remote-name').value = '';
+  if ($('#pref-remote-url')) $('#pref-remote-url').value = '';
+  if ($('#pref-remote-models')) $('#pref-remote-models').value = '';
+});
 function renderServerAliases() {
   const list = $('#pref-alias-list'); if (!list) return;
   list.replaceChildren();

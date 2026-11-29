@@ -354,6 +354,15 @@ function startChatWithGem(gem) {
   syncSystemPromptUI();
   renderSideGems(); renderChatList(); renderMessages();
   switchTab('chat');
+  // Background non-blocking KV prefix pre-warm so first-turn TTFT is instant while the user types!
+  const targetModel = $('#model-select')?.value;
+  if (targetModel && gem.instructions && gem.instructions.length >= 200) {
+    fetch(originUrl + '/kiln/warm-prefix', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gem:' + gem.id, system: gem.instructions }),
+    }).catch(() => {});
+  }
 }
 
 function updateActiveGemBanner() {
@@ -508,21 +517,46 @@ function forkChatAt(idx) {
   showToast('Conversation forked at this turn', 'ok');
 }
 
-function toggleSpeakMessage(text, btn) {
-  if (!window.speechSynthesis) { showToast('Speech synthesis not supported in this browser', 'err'); return; }
-  if (activeTtsBtn === btn) {
-    window.speechSynthesis.cancel();
-    btn.textContent = '🔊';
+let activeTtsAudio = null;
+async function toggleSpeakMessage(text, btn) {
+  const stopCurrent = () => {
+    if (activeTtsAudio) {
+      try { activeTtsAudio.pause(); URL.revokeObjectURL(activeTtsAudio.src); } catch {}
+      activeTtsAudio = null;
+    }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (activeTtsBtn) activeTtsBtn.textContent = '🔊';
     activeTtsBtn = null;
-    return;
-  }
-  window.speechSynthesis.cancel();
-  if (activeTtsBtn) activeTtsBtn.textContent = '🔊';
-  const clean = String(text || '').replace(/```[\s\S]*?```/g, ' [code block] ').replace(/[#*_`>]/g, '');
+  };
+  if (activeTtsBtn === btn) { stopCurrent(); return; }
+  stopCurrent();
+  const clean = String(text || '').replace(/```[\s\S]*?```/g, ' [code block] ').replace(/[#*_`>]/g, '').trim();
+  if (!clean) return;
+  activeTtsBtn = btn;
+  btn.textContent = '⏳';
+
+  // Prefer Kiln's local `/v1/audio/speech` (native macOS Neural TTS / Linux espeak-ng), falling back to Web Speech API.
+  try {
+    const r = await fetch(originUrl + '/v1/audio/speech', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: clean.slice(0, 4000), voice: 'alloy', response_format: 'wav', speed: 1.05 }),
+    });
+    if (r.ok && activeTtsBtn === btn) {
+      const blob = await r.blob();
+      const audio = new Audio(URL.createObjectURL(blob));
+      activeTtsAudio = audio;
+      btn.textContent = '⏹';
+      audio.onended = audio.onerror = () => { if (activeTtsBtn === btn) stopCurrent(); };
+      await audio.play();
+      return;
+    }
+  } catch {}
+
+  if (!window.speechSynthesis) { stopCurrent(); showToast('Local TTS unavailable', 'err'); return; }
   const utt = new SpeechSynthesisUtterance(clean.slice(0, 4000));
   utt.rate = 1.05;
-  utt.onend = utt.onerror = () => { if (activeTtsBtn === btn) { btn.textContent = '🔊'; activeTtsBtn = null; } };
-  activeTtsBtn = btn;
+  utt.onend = utt.onerror = () => { if (activeTtsBtn === btn) stopCurrent(); };
   btn.textContent = '⏹';
   window.speechSynthesis.speak(utt);
 }

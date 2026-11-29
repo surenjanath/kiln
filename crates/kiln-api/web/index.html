@@ -27,7 +27,7 @@
         <ellipse cx="32" cy="46.5" rx="4.2" ry="5.5" fill="#FFFDF0" opacity="0.9"/>
       </svg>
       <span>Kiln Studio</span>
-      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.16.0</span>
+      <span class="ver" id="hdr-ver" style="cursor:pointer" title="About Kiln &amp; Version Info">v0.17.0</span>
       <a class="ver" id="hdr-update" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;background:rgba(52,211,153,0.16);border-color:rgba(52,211,153,0.45);color:var(--ok)">⬆ Update</a>
     </div>
 
@@ -713,13 +713,32 @@
         </div>
 
         <div class="card">
-          <h2>Recent Requests</h2>
-          <div style="max-height:240px;overflow:auto" class="scroller">
+          <h2>
+            <span>Recent Requests &amp; Live Trace Inspector <span style="font-weight:400;font-size:11.5px;color:var(--text-muted)">(click any row to inspect KV boundary, waterfall &amp; replay)</span></span>
+            <button class="btn sm" id="btn-clear-traces">Clear</button>
+          </h2>
+          <div style="max-height:260px;overflow:auto" class="scroller">
             <table>
-              <thead><tr><th>Model</th><th>Endpoint</th><th>Slot</th><th>Prompt</th><th>Cached</th><th>Gen</th><th>Speed</th><th>Wall</th></tr></thead>
+              <thead><tr><th>ID</th><th>Model</th><th>Engine</th><th>Slot</th><th>Prompt</th><th>Cached</th><th>Gen</th><th>Speed</th><th>Wall</th></tr></thead>
               <tbody id="d-reqs-body"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>⚡ Parallel Batch Runner (<code style="font-family:var(--mono);font-size:11.5px">POST /v1/batches</code>)</span>
+            <span id="batch-status" style="font-family:var(--mono);font-size:11.5px;color:var(--text-muted)">Idle · saturates all parallel slots with shared-prefix KV reuse</span>
+          </h2>
+          <div class="row wrap" style="gap:8px;margin-bottom:8px">
+            <select class="input" id="batch-model" style="min-width:200px;font-family:var(--mono);font-size:12px"></select>
+            <label class="toggle" style="font-size:12px">Slots <input class="input" id="batch-conc" type="number" min="1" max="8" value="4" style="width:54px;padding:4px 6px;font-size:12px"></label>
+            <input class="input" id="batch-sys" placeholder="Optional shared system prompt (cached across all batch items)…" style="flex:1;min-width:220px;font-size:12px">
+            <button class="btn fire sm" id="btn-run-batch">▶ Run Batch</button>
+            <button class="btn sm" id="btn-batch-export" style="display:none">⬇ JSONL</button>
+          </div>
+          <textarea class="input scroller" id="batch-prompts" rows="3" style="width:100%;font-family:var(--mono);font-size:12px" placeholder="Enter one prompt per line (e.g. for parallel evals, classification, or extraction)…"></textarea>
+          <div id="batch-results" class="scroller" style="display:none;max-height:220px;overflow:auto;margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
         </div>
 
         <div class="card">
@@ -825,6 +844,7 @@
     </div>
     <label class="toggle" style="font-size:12px;color:var(--text-dim);margin-top:6px"><input type="checkbox" id="pref-preload-default" checked> Preload my default model automatically on Kiln startup</label>
     <label class="toggle" style="font-size:12px;color:var(--fire-1);margin-top:6px" title="Opt-in: enables OS-jailed sandbox shell &amp; test execution (macOS Seatbelt or Linux bubblewrap bwrap with no network; refused on Linux without bwrap and on Windows)."><input type="checkbox" id="pref-allow-shell"> Enable Sandbox Shell Execution (opt-in · macOS Seatbelt / Linux bwrap jailed; unavailable on Windows)</label>
+    <label class="toggle" style="font-size:12px;color:var(--ok);margin-top:6px" title="Opt-in: caches deterministic (temperature = 0 or seeded) non-streaming completions in RAM LRU for &lt;1ms replay."><input type="checkbox" id="pref-resp-cache"> Enable Deterministic Response Cache (temp=0 / seeded non-streaming LRU cache)</label>
   </div>
   <div class="field" style="margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg)">
     <label><span>🔀 Custom Model Aliases (e.g. <code style="font-family:var(--mono)">gpt-4o</code> → local GGUF)</span><span style="font-size:11px;color:var(--text-muted)">Built-in tiers: auto · fast · smart · code · embed</span></label>
@@ -833,6 +853,16 @@
       <input class="input" id="pref-alias-from" placeholder="Alias (e.g. gpt-4o)" style="flex:1;min-width:140px;font-family:var(--mono);font-size:12px">
       <select class="input" id="pref-alias-to" style="flex:1;min-width:160px;font-family:var(--mono);font-size:12px"></select>
       <button class="btn sm fire" id="btn-pref-alias-add">+ Add Alias</button>
+    </div>
+  </div>
+  <div class="field" style="margin-bottom:14px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg)">
+    <label><span>🌐 Remote LAN / Cluster Workers (<code style="font-family:var(--mono)">[remotes]</code>)</span><span style="font-size:11px;color:var(--text-muted)">Use as remote:&lt;name&gt;/&lt;model&gt;</span></label>
+    <div id="pref-remote-list" style="display:flex;flex-direction:column;gap:5px;margin:4px 0"></div>
+    <div class="row wrap" style="gap:6px">
+      <input class="input" id="pref-remote-name" placeholder="Name (studio)" style="width:115px;font-family:var(--mono);font-size:12px">
+      <input class="input" id="pref-remote-url" placeholder="http://192.168.1.50:11435/v1" style="flex:1;min-width:165px;font-family:var(--mono);font-size:12px">
+      <input class="input" id="pref-remote-models" placeholder="models (comma-sep)" style="flex:1;min-width:125px;font-family:var(--mono);font-size:12px">
+      <button class="btn sm" id="btn-pref-remote-add">+ Add</button>
     </div>
   </div>
   <div class="field" style="margin-bottom:14px">
@@ -904,9 +934,10 @@
       </select>
     </div>
     <div class="field">
-      <label>Draft Model (Speculative Decoding 1.4–1.7× speedup)</label>
+      <label><span>Draft Model (Speculative Decoding)</span><button type="button" class="btn sm magic" id="btn-tune-draft-bench" title="Measure real tok/s with and without this draft model">⚡ Test Draft</button></label>
       <select class="input" id="t-draft-select" style="font-family:var(--mono);margin-bottom:4px"></select>
       <input class="input" id="t-draft" placeholder="or custom model name / .gguf path" style="font-size:11.5px;font-family:var(--mono)">
+      <div id="tune-draft-result" style="display:none;margin-top:4px;font-family:var(--mono);font-size:11.5px;color:var(--ok)"></div>
     </div>
     <div class="field" style="grid-column:1 / -1"><label>Extra llama-server Flags (space-separated, optional)</label><input class="input" id="t-extra" style="font-family:var(--mono);font-size:12px" placeholder="e.g. -fa off"></div>
   </div>
@@ -916,6 +947,33 @@
       <button class="btn sm" id="btn-tune-auto" title="Reset overrides back to Kiln's automatic architecture-aware defaults">Reset Auto</button>
       <button class="btn fire" id="btn-tune-save">Save to kiln.toml</button>
     </div>
+  </div>
+</dialog>
+
+<!-- Live Request Trace Inspector & Replay Dialog -->
+<dialog id="dlg-trace" closedby="any" aria-label="Request Trace Inspector" style="max-width:780px">
+  <div class="row between wrap" style="margin-bottom:12px">
+    <strong id="tr-title">Trace Inspector</strong>
+    <div class="row">
+      <button class="btn fire sm" id="btn-tr-replay">▶ Replay in Chat</button>
+      <button class="btn sm" onclick="closeTopLayer(document.getElementById('dlg-trace'))">Close</button>
+    </div>
+  </div>
+  <div id="tr-meta" style="font-family:var(--mono);font-size:12px;color:var(--text-dim);margin-bottom:10px"></div>
+  <div style="margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg)">
+    <div class="row between" style="font-size:11.5px;font-family:var(--mono);margin-bottom:4px">
+      <span style="color:var(--ok)" id="tr-kv-lbl">KV Cache Hit: 0%</span>
+      <span style="color:var(--text-muted)" id="tr-timing-lbl">Load 0ms · Prefill 0ms · Decode 0ms</span>
+    </div>
+    <div class="bar" style="margin-top:4px"><div class="bar-fill" id="tr-kv-bar" style="width:0%"></div></div>
+  </div>
+  <div class="field" style="margin-bottom:10px">
+    <label>Prompt / Messages Sent</label>
+    <pre id="tr-prompt" class="scroller" style="margin:0;padding:10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);max-height:200px;overflow:auto;font-family:var(--mono);font-size:11.5px;white-space:pre-wrap;word-break:break-word"></pre>
+  </div>
+  <div class="field">
+    <label>Response Output</label>
+    <pre id="tr-resp" class="scroller" style="margin:0;padding:10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);max-height:200px;overflow:auto;font-family:var(--mono);font-size:11.5px;white-space:pre-wrap;word-break:break-word"></pre>
   </div>
 </dialog>
 

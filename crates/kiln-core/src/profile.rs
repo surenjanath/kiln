@@ -388,7 +388,10 @@ mod tests {
         Model {
             name: "gpt-oss:20b".into(),
             source: Source::Ollama,
+            backend: crate::registry::BackendKind::LlamaCpp,
             path: Some("/m/blob".into()),
+            remote_url: None,
+            remote_api_key: None,
             projector: None,
             params: None,
             system: None,
