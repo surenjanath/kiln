@@ -294,7 +294,72 @@ function renderThemeGrid() {
     grid.appendChild(btn);
   }
 }
-$('#btn-theme').onclick = () => { renderThemeGrid(); applyPreferences(); $('#dlg-theme').showModal(); };
+let serverAliases = {};
+async function loadServerAliases() {
+  const list = $('#pref-alias-list');
+  const sel = $('#pref-alias-to');
+  if (!list || !sel) return;
+  try {
+    const cfg = await fetch(originUrl + '/kiln/config').then(x => x.json());
+    serverAliases = cfg.config?.aliases || {};
+  } catch {}
+  sel.replaceChildren();
+  for (const m of allModels.filter(x => x.servable)) {
+    sel.add(new Option(m.name, m.name));
+  }
+  renderServerAliases();
+}
+function renderServerAliases() {
+  const list = $('#pref-alias-list'); if (!list) return;
+  list.replaceChildren();
+  const entries = Object.entries(serverAliases);
+  if (!entries.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:11.5px;color:var(--text-muted)';
+    empty.textContent = 'No custom aliases yet. Map e.g. gpt-4o or claude-sonnet-4 to any local GGUF model.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const [from, to] of entries) {
+    const row = document.createElement('div');
+    row.className = 'row between';
+    row.style.cssText = 'padding:4px 8px;border-radius:7px;background:var(--bg-card);border:1px solid var(--border);font-family:var(--mono);font-size:12px';
+    const txt = document.createElement('span');
+    txt.textContent = `${from} → ${to}`;
+    const del = document.createElement('button');
+    del.className = 'btn sm danger';
+    del.textContent = '×';
+    del.onclick = async () => {
+      const next = { ...serverAliases };
+      delete next[from];
+      await saveServerAliases(next);
+    };
+    row.append(txt, del);
+    list.appendChild(row);
+  }
+}
+async function saveServerAliases(next) {
+  try {
+    const r = await fetch(originUrl + '/kiln/config/aliases', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ aliases: next }),
+    }).then(x => x.json());
+    if (r.error) { showToast(r.error.message || 'Alias save failed', 'err'); return; }
+    serverAliases = r.aliases || next;
+    renderServerAliases();
+    showToast('Model aliases saved to kiln.toml', 'ok');
+  } catch (e) { showToast('Alias save error: ' + e.message, 'err'); }
+}
+$('#btn-pref-alias-add')?.addEventListener('click', async () => {
+  const from = ($('#pref-alias-from')?.value || '').trim();
+  const to = ($('#pref-alias-to')?.value || '').trim();
+  if (!from || !to) { showToast('Enter an alias name and pick a target model', 'err'); return; }
+  await saveServerAliases({ ...serverAliases, [from]: to });
+  if ($('#pref-alias-from')) $('#pref-alias-from').value = '';
+});
+
+$('#btn-theme').onclick = () => { renderThemeGrid(); applyPreferences(); loadServerAliases(); $('#dlg-theme').showModal(); };
 $('#pref-fontsize').onchange = (e) => { chatFontSize = e.target.value; localStorage.setItem('kiln_chat_fs', chatFontSize); applyPreferences(); };
 $('#pref-swarm-max').onchange = (e) => {
   defaultSwarmMax = Math.min(4, Math.max(1, parseInt(e.target.value, 10) || 4));

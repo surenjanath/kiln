@@ -262,7 +262,8 @@ pub async fn v1_messages(
             "missing \"model\"",
         );
     };
-    let Some((model, resolved_agent)) = st.resolve_with_agent(name).await else {
+    let Some((model, resolved_agent, _)) = st.resolve_with_agent_for_req(name, Some(&req)).await
+    else {
         return anthropic_error(
             StatusCode::NOT_FOUND,
             "not_found_error",

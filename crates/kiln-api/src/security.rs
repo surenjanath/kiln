@@ -312,7 +312,8 @@ fn requires_token(path: &str, method: &Method, require_api_auth: bool) -> bool {
             || path == "/v1"
             || path.starts_with("/api/")
             || path == "/api"
-            || path == "/metrics")
+            || path == "/metrics"
+            || matches!(path, "/rerank" | "/tokenize" | "/detokenize" | "/infill"))
 }
 
 /// Core security middleware:

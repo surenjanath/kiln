@@ -189,6 +189,54 @@ impl Metadata {
             )
         ) || self.arch_u64("pooling_type").is_some_and(|p| p > 0)
     }
+    /// Cross-encoder reranker models (`pooling_type == 4` rank, or reranker name/architecture).
+    pub fn is_reranker(&self) -> bool {
+        if self.arch_u64("pooling_type") == Some(4) {
+            return true;
+        }
+        self.name()
+            .is_some_and(|n| n.to_ascii_lowercase().contains("rerank"))
+    }
+    /// Compact tokenizer compatibility fingerprint `(model, pre, vocab_len)` used to safely pair
+    /// smaller local GGUF draft models with larger target models for speculative decoding (`-md`).
+    pub fn tokenizer_signature(&self) -> Option<(String, String, u64)> {
+        let tok_model = self
+            .get("tokenizer.ggml.model")
+            .and_then(Value::as_str)?
+            .to_string();
+        let tok_pre = self
+            .get("tokenizer.ggml.pre")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let vocab_len = match self.get("tokenizer.ggml.tokens") {
+            Some(Value::Array { len }) if *len > 0 => *len,
+            _ => return None,
+        };
+        Some((tok_model, tok_pre, vocab_len))
+    }
+    /// Returns true if `self` (smaller model) can safely act as a speculative decoding draft model
+    /// for `target` (same exact tokenizer vocabulary + compatible architecture family).
+    pub fn is_draft_compatible_with(&self, target: &Metadata) -> bool {
+        if self.is_embedding()
+            || self.is_reranker()
+            || target.is_embedding()
+            || target.is_reranker()
+        {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.tokenizer_signature(), target.tokenizer_signature()) else {
+            return false;
+        };
+        if a != b {
+            return false;
+        }
+        // Require compatible base family (e.g. qwen2+qwen2, qwen35+qwen35moe, llama+llama).
+        match (self.architecture(), target.architecture()) {
+            (Some(da), Some(ta)) => da.trim_end_matches("moe") == ta.trim_end_matches("moe"),
+            _ => false,
+        }
+    }
     /// Estimated f16 KV-cache bytes per token of context (hybrid SSM aware).
     pub fn kv_bytes_per_token(&self) -> Option<u64> {
         let layers = self.attention_layers()?;
@@ -467,5 +515,40 @@ mod tests {
     fn embedding_detection() {
         let b = gguf(&[("general.architecture", V::Str("nomic-bert"))]);
         assert!(parse(&mut Cursor::new(b)).unwrap().is_embedding());
+    }
+
+    #[test]
+    fn draft_compatibility_checks_tokenizer_and_family() {
+        let target = parse(&mut Cursor::new(gguf(&[
+            ("general.architecture", V::Str("qwen35moe")),
+            ("tokenizer.ggml.model", V::Str("gpt2")),
+            ("tokenizer.ggml.pre", V::Str("qwen2")),
+            ("tokenizer.ggml.tokens", V::StrArray(&["a", "b", "c"])),
+        ])))
+        .unwrap();
+        let good_draft = parse(&mut Cursor::new(gguf(&[
+            ("general.architecture", V::Str("qwen35")),
+            ("tokenizer.ggml.model", V::Str("gpt2")),
+            ("tokenizer.ggml.pre", V::Str("qwen2")),
+            ("tokenizer.ggml.tokens", V::StrArray(&["a", "b", "c"])),
+        ])))
+        .unwrap();
+        let wrong_vocab = parse(&mut Cursor::new(gguf(&[
+            ("general.architecture", V::Str("qwen35")),
+            ("tokenizer.ggml.model", V::Str("gpt2")),
+            ("tokenizer.ggml.pre", V::Str("qwen2")),
+            ("tokenizer.ggml.tokens", V::StrArray(&["a", "b"])),
+        ])))
+        .unwrap();
+        let wrong_arch = parse(&mut Cursor::new(gguf(&[
+            ("general.architecture", V::Str("llama")),
+            ("tokenizer.ggml.model", V::Str("gpt2")),
+            ("tokenizer.ggml.pre", V::Str("qwen2")),
+            ("tokenizer.ggml.tokens", V::StrArray(&["a", "b", "c"])),
+        ])))
+        .unwrap();
+        assert!(good_draft.is_draft_compatible_with(&target));
+        assert!(!wrong_vocab.is_draft_compatible_with(&target));
+        assert!(!wrong_arch.is_draft_compatible_with(&target));
     }
 }

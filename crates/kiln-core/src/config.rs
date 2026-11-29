@@ -30,6 +30,9 @@ pub struct Config {
     pub server: ServerConfig,
     #[serde(default)]
     pub models: BTreeMap<String, ModelOverride>,
+    /// Custom model aliases (e.g. `"gpt-4o" = "ornith:35b"`, `"claude-sonnet-4" = "qwen2.5:14b-instruct"`).
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -62,6 +65,9 @@ pub struct ServerConfig {
     pub allowed_hosts: Vec<String>,
     /// Maximum disk space (GiB) for NVMe KV prefix caches under `~/.cache/kiln/slots`. Default `8.0`.
     pub max_disk_cache_gb: Option<f64>,
+    /// Optional: automatically pair compatible smaller local GGUF draft models for speculative decoding.
+    #[serde(default)]
+    pub auto_draft: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -137,6 +143,16 @@ impl Config {
 
     pub fn override_for(&self, model: &str) -> ModelOverride {
         self.models.get(model).cloned().unwrap_or_default()
+    }
+
+    pub fn resolve_alias(&self, name: &str) -> Option<&str> {
+        self.aliases.get(name).map(String::as_str).or_else(|| {
+            let lower = name.to_ascii_lowercase();
+            self.aliases
+                .iter()
+                .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                .map(|(_, v)| v.as_str())
+        })
     }
 
     /// Persist this configuration atomically as TOML to `path`.

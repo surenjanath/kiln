@@ -162,15 +162,19 @@ function renderDashboard(st, reqs, cache) {
   $('#d-mem-bar').style.width = Math.min(100, (rss / budget) * 100) + '%';
 
   const loaded = st.loaded || [];
-  let pt = 0, ct = 0, gen = 0, tpsSum = 0, tpsCnt = 0;
+  let pt = 0, ct = 0, gen = 0, tpsSum = 0, tpsCnt = 0, radixHits = 0, slotHits = 0;
   for (const b of loaded) {
     pt += b.telemetry?.prompt_tokens || 0; ct += b.telemetry?.cached_tokens || 0; gen += b.telemetry?.completion_tokens || 0;
+    radixHits += b.telemetry?.radix_prefix_hits || 0;
+    slotHits += b.telemetry?.slot_session_hits || 0;
     if (b.telemetry?.avg_decode_tps > 0) { tpsSum += b.telemetry.avg_decode_tps; tpsCnt++; }
   }
+  const ec = st.embed_cache || { entries: 0, hits: 0, misses: 0 };
   $('#d-cache').textContent = (pt > 0 ? (ct / pt) * 100 : 0).toFixed(1) + '%';
-  $('#d-cache-sub').textContent = `${ct.toLocaleString()} / ${pt.toLocaleString()} prompt tokens cached`;
+  const cacheExtra = radixHits || slotHits ? ` · ${slotHits} slot / ${radixHits} radix hits` : '';
+  $('#d-cache-sub').textContent = `${ct.toLocaleString()} / ${pt.toLocaleString()} tokens cached${cacheExtra}`;
   $('#d-tps').textContent = (tpsCnt ? tpsSum / tpsCnt : 0).toFixed(1);
-  $('#d-tps-sub').textContent = `tok/s · ${gen.toLocaleString()} tokens generated`;
+  $('#d-tps-sub').textContent = `tok/s · ${gen.toLocaleString()} generated` + (ec.entries ? ` · Embed LRU ${ec.hits}/${ec.hits + ec.misses} (${ec.entries})` : '');
   const aboutEl = $('#d-about-meta');
   if (aboutEl && st.version) {
     const builtStr = st.built_at ? new Date(st.built_at * 1000).toLocaleString() : 'dev';
@@ -287,9 +291,13 @@ function renderDashboard(st, reqs, cache) {
   [
     ['OpenAI Chat', `${originUrl}/v1`],
     ['OpenAI Responses', `${originUrl}/v1/responses`],
+    ['Rerank API', `${originUrl}/v1/rerank`],
+    ['FIM Infill', `${originUrl}/v1/infill`],
+    ['Tokenize', `${originUrl}/v1/tokenize`],
     ['Ollama', originUrl],
     ['Anthropic', `${originUrl}/v1/messages`],
     ['MCP Server', `${originUrl}/mcp`],
+    ['Smart Router', 'model: "auto" | "fast" | "smart" | "code" | "embed"'],
     ['Gem API', 'model: "gem:coding-partner"'],
   ].forEach(([lbl, url]) => {
     const b = document.createElement('button'); b.className = 'btn sm'; b.style.fontFamily = 'var(--mono)'; b.textContent = `${lbl}: ${url}`;
@@ -330,15 +338,20 @@ async function openModelTuner(name) {
   $('#t-draft').value = ov.draft_model ?? '';
   $('#t-extra').value = (ov.extra_args || []).join(' ');
 
-  // Populate smart Draft Model selector with smaller installed models (highlighting same-family pairs!)
+  // Populate smart Draft Model selector with smaller installed models, prioritizing
+  // exact GGUF tokenizer-verified compatible drafts first!
   const dSel = $('#t-draft-select');
   if (dSel) {
     const target = allModels.find(m => m.name === name);
+    const verifiedDrafts = new Set(target?.compatible_drafts || []);
     const targetArch = (target?.arch || '').toLowerCase();
     const targetSize = target?.size || Infinity;
     const candidates = allModels
-      .filter(m => m.servable && m.name !== name && m.size < targetSize * 0.6)
+      .filter(m => m.servable && !m.is_embedding && !m.is_reranker && m.name !== name && m.size < targetSize * 0.6)
       .sort((a, b) => {
+        const aVer = verifiedDrafts.has(a.name) ? 0 : 1;
+        const bVer = verifiedDrafts.has(b.name) ? 0 : 1;
+        if (aVer !== bVer) return aVer - bVer;
         const aSame = targetArch && (a.arch || '').toLowerCase() === targetArch ? 0 : 1;
         const bSame = targetArch && (b.arch || '').toLowerCase() === targetArch ? 0 : 1;
         return aSame - bSame || a.size - b.size;
@@ -346,8 +359,10 @@ async function openModelTuner(name) {
     dSel.replaceChildren();
     dSel.add(new Option('None (no external draft model)', '', false, !ov.draft_model));
     for (const c of candidates) {
+      const isVer = verifiedDrafts.has(c.name);
       const sameFam = targetArch && (c.arch || '').toLowerCase() === targetArch;
-      const lbl = `${sameFam ? '⭐ Same-family · ' : ''}${c.name} (${(c.size / 1e9).toFixed(1)} GB)`;
+      const prefix = isVer ? '⚡ Verified Draft (same tokenizer) · ' : sameFam ? '⭐ Same-family · ' : '';
+      const lbl = `${prefix}${c.name} (${(c.size / 1e9).toFixed(1)} GB)`;
       dSel.add(new Option(lbl, c.name, false, ov.draft_model === c.name));
     }
   }

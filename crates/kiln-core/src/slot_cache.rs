@@ -87,8 +87,12 @@ pub fn ensure_cache_version(slot_dir: &Path, expected: &CacheFingerprint) -> usi
 pub struct PrefixPlan {
     /// Stable 64-bit hash of the conversation root (pins multi-turn sessions to one slot).
     pub session_key: u64,
-    /// Optional long shared prefix eligible for single-flight prefill + disk save/restore.
+    /// Primary shared prefix to warm on a cold miss (most reusable across parallel agents).
     pub shared: Option<SharedPrefix>,
+    /// Ordered hierarchy of candidate shared prefixes (longest/most-specific -> broadest),
+    /// enabling SGLang-style Radix prefix matching across multi-turn branches, shared docs,
+    /// and shared system+tools prompts.
+    pub prefixes: Vec<SharedPrefix>,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +147,7 @@ pub struct Telemetry {
     pub draft_accepted: AtomicU64,
     pub draft_total: AtomicU64,
     pub slot_session_hits: AtomicU64,
+    pub radix_prefix_hits: AtomicU64,
     pub disk_cache_hits: AtomicU64,
     pub disk_cache_saves: AtomicU64,
     /// Sum of completion generation time in microseconds (for avg tok/s).
@@ -159,6 +164,7 @@ pub struct TelemetrySnapshot {
     pub draft_accepted: u64,
     pub draft_total: u64,
     pub slot_session_hits: u64,
+    pub radix_prefix_hits: u64,
     pub disk_cache_hits: u64,
     pub disk_cache_saves: u64,
     pub disk_prefix_files: usize,
@@ -223,6 +229,7 @@ impl Telemetry {
             draft_accepted: self.draft_accepted.load(Ordering::Relaxed),
             draft_total: self.draft_total.load(Ordering::Relaxed),
             slot_session_hits: self.slot_session_hits.load(Ordering::Relaxed),
+            radix_prefix_hits: self.radix_prefix_hits.load(Ordering::Relaxed),
             disk_cache_hits: self.disk_cache_hits.load(Ordering::Relaxed),
             disk_cache_saves: self.disk_cache_saves.load(Ordering::Relaxed),
             disk_prefix_files,
@@ -460,40 +467,61 @@ impl SlotRouter {
             return guard;
         }
         if kind == MatchKind::PrefixHit {
+            self.telemetry
+                .radix_prefix_hits
+                .fetch_add(1, Ordering::Relaxed);
             return guard;
         }
 
-        // Cold slot + eligible long shared prefix -> restore from disk or single-flight warm once!
-        if let (Some(shared), Some(dir)) = (&plan.shared, &self.slot_dir) {
-            let file_path = dir.join(shared.filename());
-            if file_path.is_file()
-                && restore_slot(client, base_url, slot_id, &shared.filename()).await
-            {
-                self.mark_prefix(slot_id, &shared.key);
-                self.telemetry
-                    .disk_cache_hits
-                    .fetch_add(1, Ordering::Relaxed);
-                return guard;
+        // Cold slot + hierarchical radix prefixes:
+        // 1. Fast path (lock-free!): restore the LONGEST already-cached prefix file on NVMe.
+        if let Some(dir) = &self.slot_dir {
+            let candidates: Vec<&SharedPrefix> = if !plan.prefixes.is_empty() {
+                plan.prefixes.iter().collect()
+            } else {
+                plan.shared.iter().collect()
+            };
+            for cand in &candidates {
+                let file_path = dir.join(cand.filename());
+                if file_path.is_file()
+                    && restore_slot(client, base_url, slot_id, &cand.filename()).await
+                {
+                    self.mark_prefix(slot_id, &cand.key);
+                    self.telemetry
+                        .disk_cache_hits
+                        .fetch_add(1, Ordering::Relaxed);
+                    return guard;
+                }
             }
-            let lock = self.prefix_lock(&shared.key);
-            let _pfx_guard = lock.lock().await;
-            if file_path.is_file()
-                && restore_slot(client, base_url, slot_id, &shared.filename()).await
-            {
-                self.mark_prefix(slot_id, &shared.key);
-                self.telemetry
-                    .disk_cache_hits
-                    .fetch_add(1, Ordering::Relaxed);
-                return guard;
-            }
-            if warm_and_save_prefix(client, base_url, slot_id, shared).await {
-                self.mark_prefix(slot_id, &shared.key);
-                self.telemetry
-                    .disk_cache_saves
-                    .fetch_add(1, Ordering::Relaxed);
-                prune_old_prefixes(dir, MAX_DISK_PREFIX_FILES);
-                if let Some(slots_root) = dir.parent() {
-                    prune_disk_cache_to_budget(slots_root, self.max_disk_cache_bytes);
+
+            // 2. Single-flight warm the primary shared prefix. Crucially, if another concurrent
+            // worker just finished saving it while we waited for the lock, DROP the lock BEFORE
+            // calling `restore_slot` so all waiting agents restore from NVMe in parallel!
+            if let Some(shared) = plan.shared.as_ref().or_else(|| candidates.first().copied()) {
+                let file_path = dir.join(shared.filename());
+                let lock = self.prefix_lock(&shared.key);
+                let pfx_guard = lock.lock().await;
+                if file_path.is_file() {
+                    drop(pfx_guard);
+                    if restore_slot(client, base_url, slot_id, &shared.filename()).await {
+                        self.mark_prefix(slot_id, &shared.key);
+                        self.telemetry
+                            .disk_cache_hits
+                            .fetch_add(1, Ordering::Relaxed);
+                        return guard;
+                    }
+                } else {
+                    if warm_and_save_prefix(client, base_url, slot_id, shared).await {
+                        self.mark_prefix(slot_id, &shared.key);
+                        self.telemetry
+                            .disk_cache_saves
+                            .fetch_add(1, Ordering::Relaxed);
+                        prune_old_prefixes(dir, MAX_DISK_PREFIX_FILES);
+                        if let Some(slots_root) = dir.parent() {
+                            prune_disk_cache_to_budget(slots_root, self.max_disk_cache_bytes);
+                        }
+                    }
+                    drop(pfx_guard);
                 }
             }
         }
@@ -511,7 +539,7 @@ impl SlotRouter {
     fn try_claim_idle_slot(
         slots: &mut [SlotEntry],
         plan: &PrefixPlan,
-        pfx_key: Option<&str>,
+        pfx_keys: &[&str],
     ) -> Option<(usize, MatchKind)> {
         // 1. Exact idle session hit (zero cache thrash across interleaved turns)
         if let Some((i, s)) = slots
@@ -522,8 +550,9 @@ impl SlotRouter {
             s.busy = true;
             return Some((i, MatchKind::SessionHit));
         }
-        // 2. Idle slot already holding the exact shared prefix (avoid even disk restore)
-        if let Some(pk) = pfx_key {
+        // 2. Hierarchical Radix RAM hit: match longest shared prefix already sitting in an idle slot
+        // (avoids even NVMe disk restore!). Check unpinned slots first, then pinned idle slots.
+        for &pk in pfx_keys {
             if let Some((i, s)) = slots.iter_mut().enumerate().find(|(_, s)| {
                 !s.busy && s.prefix_key.as_deref() == Some(pk) && s.session_key.is_none()
             }) {
@@ -541,7 +570,11 @@ impl SlotRouter {
         if let Some((i, _)) = pick {
             let s = &mut slots[i];
             s.busy = true;
-            let kind = if pfx_key.is_some() && s.prefix_key.as_deref() == pfx_key {
+            let matched_pfx = s
+                .prefix_key
+                .as_deref()
+                .is_some_and(|existing| pfx_keys.contains(&existing));
+            let kind = if matched_pfx {
                 MatchKind::PrefixHit
             } else {
                 s.prefix_key = None;
@@ -554,7 +587,11 @@ impl SlotRouter {
     }
 
     async fn acquire_slot(&self, plan: &PrefixPlan, client_id: &str) -> (usize, MatchKind) {
-        let pfx_key = plan.shared.as_ref().map(|s| s.key.as_str());
+        let pfx_keys: Vec<&str> = if !plan.prefixes.is_empty() {
+            plan.prefixes.iter().map(|s| s.key.as_str()).collect()
+        } else {
+            plan.shared.iter().map(|s| s.key.as_str()).collect()
+        };
         let mut cleanup = WaiterCleanup {
             router: self,
             waiter_id: None,
@@ -571,7 +608,8 @@ impl SlotRouter {
                 let may_claim = my_granted
                     || (fair.waiters.is_empty() && !fair.has_other_granted(cleanup.waiter_id));
                 if may_claim {
-                    if let Some((i, kind)) = Self::try_claim_idle_slot(&mut slots, plan, pfx_key) {
+                    if let Some((i, kind)) = Self::try_claim_idle_slot(&mut slots, plan, &pfx_keys)
+                    {
                         if let Some(wid) = cleanup.waiter_id.take() {
                             if let Some(pos) = fair.waiters.iter().position(|w| w.id == wid) {
                                 fair.waiters.remove(pos);
@@ -644,63 +682,135 @@ pub fn plan_from_chat(req: &Value) -> Option<PrefixPlan> {
     let session_input = format!("T:{tools_str}\nS:{sys_text}\nU:{root_user}");
     let session_key = fnv1a_64(session_input.as_bytes());
 
-    // Identify a long shared prefix worth caching across agents & restarts.
-    let shared = build_shared_prefix(&sys_msgs, &sys_text, tools, &tools_str, root_user);
+    // Build an ordered Radix hierarchy of reusable shared prefixes (longest -> broadest):
+    // L1: Multi-turn branch prefix (all leading messages before the final user message)
+    // L2: Shared document / root user prefix (tools + system + shared bulk of first user message)
+    // L3: Shared system + tools prefix (always reusable across agents with completely different tasks!)
+    let (shared, prefixes) =
+        build_prefix_hierarchy(msgs, &sys_msgs, &sys_text, tools, &tools_str, root_user);
 
     Some(PrefixPlan {
         session_key,
         shared,
+        prefixes,
     })
 }
 
-fn build_shared_prefix(
+fn build_prefix_hierarchy(
+    msgs: &[Value],
     sys_msgs: &[Value],
     sys_text: &str,
     tools: Option<&Value>,
     tools_str: &str,
     first_user: &str,
-) -> Option<SharedPrefix> {
-    // Case 1: Long first user message (e.g., shared file / repo dump / data table + short per-agent task line).
+) -> (Option<SharedPrefix>, Vec<SharedPrefix>) {
+    const SENTINEL: &str = "__KILN_PREFIX_SENTINEL_9f3a__";
+    let mut prefixes: Vec<SharedPrefix> = Vec::with_capacity(3);
+    let mut user_was_split = false;
+
+    // Level 1: Multi-turn branch prefix (e.g. forked chat / tree-of-thought / recursive agent branch).
+    // Include everything before the last user message when there are >= 3 messages and all are text.
+    if msgs.len() >= 3
+        && msgs
+            .last()
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("user")
+    {
+        let prefix_slice = &msgs[..msgs.len() - 1];
+        let all_text = prefix_slice
+            .iter()
+            .all(|m| m.get("content").and_then(Value::as_str).is_some());
+        if all_text {
+            let branch_chars: usize = prefix_slice
+                .iter()
+                .filter_map(|m| m.get("content").and_then(Value::as_str))
+                .map(str::len)
+                .sum();
+            if branch_chars + tools_str.len() >= MIN_SHARED_PREFIX_CHARS {
+                let mut hash_in = format!("B1\n{tools_str}\n");
+                for m in prefix_slice {
+                    let r = m.get("role").and_then(Value::as_str).unwrap_or("");
+                    let c = m.get("content").and_then(Value::as_str).unwrap_or("");
+                    hash_in.push_str(r);
+                    hash_in.push(':');
+                    hash_in.push_str(c);
+                    hash_in.push('\n');
+                }
+                let key = sha256_hex(hash_in.as_bytes())[..16].to_string();
+                let mut pfx_msgs = prefix_slice.to_vec();
+                pfx_msgs.push(json!({"role": "user", "content": SENTINEL}));
+                prefixes.push(SharedPrefix {
+                    key,
+                    messages: pfx_msgs,
+                    tools: tools.cloned(),
+                    trim_after: None,
+                    trim_before: Some(SENTINEL.to_string()),
+                });
+            }
+        }
+    }
+
+    // Level 2: Long first user message (e.g., shared file / repo dump / data table + short per-agent task line).
+    let mut user_pfx: Option<SharedPrefix> = None;
     if first_user.len() >= MIN_SHARED_PREFIX_CHARS {
         let prefix_part = split_shared_user_prefix(first_user);
+        user_was_split = prefix_part.len() < first_user.len();
         let trimmed = prefix_part.trim_end();
         if trimmed.len() >= MIN_SHARED_PREFIX_CHARS {
             let mut pfx_msgs = sys_msgs.to_vec();
             pfx_msgs.push(json!({"role": "user", "content": trimmed}));
             let hash_in = format!("U1\n{tools_str}\n{sys_text}\n{trimmed}");
             let key = sha256_hex(hash_in.as_bytes())[..16].to_string();
-            // Anchor on the last 128 non-whitespace-terminated chars so Jinja templates that
-            // strip trailing newlines still match the rendered prompt cleanly.
             let anchor_start = floor_char_boundary(trimmed, trimmed.len().saturating_sub(128));
-            return Some(SharedPrefix {
+            let sp = SharedPrefix {
                 key,
                 messages: pfx_msgs,
                 tools: tools.cloned(),
                 trim_after: Some(trimmed[anchor_start..].to_string()),
                 trim_before: None,
-            });
+            };
+            user_pfx = Some(sp.clone());
+            prefixes.push(sp);
         }
     }
 
-    // Case 2: Long system prompt + tool definitions (standard coding agent setup).
-    // Include a sentinel user message so templates like Qwen3.5 (which throw "No user query found")
-    // render cleanly, then trim right before the sentinel.
+    // Level 3: Long system prompt + tool definitions (standard coding agent setup).
+    // Always included alongside L2 so agents with different long user files STILL share the
+    // warm system+tools KV cache!
+    let mut sys_pfx: Option<SharedPrefix> = None;
     if sys_text.len() + tools_str.len() >= MIN_SHARED_PREFIX_CHARS && !sys_msgs.is_empty() {
-        const SENTINEL: &str = "__KILN_PREFIX_SENTINEL_9f3a__";
         let hash_in = format!("S1\n{tools_str}\n{sys_text}");
         let key = sha256_hex(hash_in.as_bytes())[..16].to_string();
         let mut pfx_msgs = sys_msgs.to_vec();
         pfx_msgs.push(json!({"role": "user", "content": SENTINEL}));
-        return Some(SharedPrefix {
+        let sp = SharedPrefix {
             key,
             messages: pfx_msgs,
             tools: tools.cloned(),
             trim_after: None,
             trim_before: Some(SENTINEL.to_string()),
-        });
+        };
+        sys_pfx = Some(sp.clone());
+        prefixes.push(sp);
     }
 
-    None
+    // Deduplicate keys while preserving longest -> broadest order.
+    let mut seen = std::collections::HashSet::new();
+    prefixes.retain(|p| seen.insert(p.key.clone()));
+
+    // Pick the best primary prefix to warm on a cold miss:
+    // - If first_user had an explicit shared bulk body + trailing task line, warm L2 (covers both!).
+    // - Else if we have a shared system+tools prompt AND first_user wasn't split, prefer L3 so
+    //   other agents with completely different user prompts hit the warmed cache immediately!
+    // - Otherwise fall back to L2 or L1.
+    let primary = if user_was_split {
+        user_pfx.or(sys_pfx).or_else(|| prefixes.first().cloned())
+    } else {
+        sys_pfx.or(user_pfx).or_else(|| prefixes.first().cloned())
+    };
+
+    (primary, prefixes)
 }
 
 /// Split a long user message into its shared bulk prefix by trimming a short trailing task line
@@ -1115,10 +1225,12 @@ mod tests {
         let p0 = PrefixPlan {
             session_key: 111,
             shared: None,
+            prefixes: vec![],
         };
         let p1 = PrefixPlan {
             session_key: 222,
             shared: None,
+            prefixes: vec![],
         };
 
         let g0 = router.prepare(&client, "http://127.0.0.1:1", &p0).await;
@@ -1147,14 +1259,17 @@ mod tests {
         let p0 = PrefixPlan {
             session_key: 10,
             shared: None,
+            prefixes: vec![],
         };
         let p1 = PrefixPlan {
             session_key: 20,
             shared: None,
+            prefixes: vec![],
         };
         let p2 = PrefixPlan {
             session_key: 30,
             shared: None,
+            prefixes: vec![],
         };
 
         let g0 = router.prepare(&client, "http://127.0.0.1:1", &p0).await;
@@ -1235,6 +1350,7 @@ mod tests {
         let make_plan = |k: u64| PrefixPlan {
             session_key: k,
             shared: None,
+            prefixes: vec![],
         };
 
         // Client A fills BOTH available slots.
@@ -1295,5 +1411,62 @@ mod tests {
             vec!["client-b", "client-a"],
             "fair scheduler must serve starved client-b before client-a's burst"
         );
+    }
+
+    #[test]
+    fn hierarchical_radix_prefix_shares_system_across_distinct_long_users_and_branches() {
+        let big_sys = "You are a senior systems engineer with strict Rust rules.\n".repeat(30);
+        let long_user_a = "File A content: ".to_string() + &"alpha_line ".repeat(80);
+        let long_user_b = "File B content: ".to_string() + &"beta_line ".repeat(80);
+
+        let req_a = json!({
+            "messages": [
+                {"role": "system", "content": big_sys},
+                {"role": "user", "content": long_user_a}
+            ]
+        });
+        let req_b = json!({
+            "messages": [
+                {"role": "system", "content": big_sys},
+                {"role": "user", "content": long_user_b}
+            ]
+        });
+        let pa = plan_from_chat(&req_a).unwrap();
+        let pb = plan_from_chat(&req_b).unwrap();
+
+        // Both plans must include BOTH L2 (user) and L3 (system), and share the exact same L3 key!
+        assert_eq!(pa.prefixes.len(), 2);
+        assert_eq!(pb.prefixes.len(), 2);
+        assert_eq!(pa.prefixes[1].key, pb.prefixes[1].key);
+        // Primary warm target for unsplit distinct long users must be the reusable L3 system prefix!
+        assert_eq!(
+            pa.shared.as_ref().unwrap().key,
+            pb.shared.as_ref().unwrap().key
+        );
+
+        // Multi-turn branching: two agents share [sys, u1, a1] and diverge on u2!
+        let branch1 = json!({
+            "messages": [
+                {"role": "system", "content": big_sys},
+                {"role": "user", "content": long_user_a},
+                {"role": "assistant", "content": "Analyzed file A thoroughly."},
+                {"role": "user", "content": "Branch 1: optimize memory"}
+            ]
+        });
+        let branch2 = json!({
+            "messages": [
+                {"role": "system", "content": big_sys},
+                {"role": "user", "content": long_user_a},
+                {"role": "assistant", "content": "Analyzed file A thoroughly."},
+                {"role": "user", "content": "Branch 2: write unit tests"}
+            ]
+        });
+        let pb1 = plan_from_chat(&branch1).unwrap();
+        let pb2 = plan_from_chat(&branch2).unwrap();
+        // L1 (branch), L2 (user), L3 (system) all present and matching across both branches!
+        assert_eq!(pb1.prefixes.len(), 3);
+        assert_eq!(pb1.prefixes[0].key, pb2.prefixes[0].key);
+        assert_eq!(pb1.prefixes[1].key, pb2.prefixes[1].key);
+        assert_eq!(pb1.prefixes[2].key, pb2.prefixes[2].key);
     }
 }

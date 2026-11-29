@@ -252,7 +252,8 @@ pub async fn api_chat(
         .into_response();
     }
 
-    let Some((model, resolved_agent)) = st.resolve_with_agent(name).await else {
+    let Some((model, resolved_agent, _)) = st.resolve_with_agent_for_req(name, Some(&req)).await
+    else {
         return ollama_error(StatusCode::NOT_FOUND, format!("model '{name}' not found"));
     };
     let lease = match st.sup.acquire(&model).await {

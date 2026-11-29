@@ -549,3 +549,108 @@ async fn per_chat_occ_rejects_stale_tab_write() {
         .unwrap();
     assert_eq!(del.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn rerank_and_aliases_work_and_respect_api_auth() {
+    let (st, _dir) = test_state();
+    #[cfg(feature = "studio")]
+    let tok = st.auth_token.clone();
+    let app = router(st);
+
+    // 1. /v1/rerank works out-of-the-box with zero-model BM25 fallback and ranks exact match #1.
+    let rr = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/rerank")
+                .header(header::HOST, "127.0.0.1:11435")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "model": "bm25",
+                        "query": "rust async tokio slot cache",
+                        "documents": [
+                            "Sourdough bread baking recipe with starter",
+                            "Kiln uses Rust, Tokio async, and NVMe slot cache pinning",
+                            "Gardening tips for spring tomatoes"
+                        ],
+                        "top_n": 2
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rr.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(rr.into_body(), 65536).await.unwrap())
+            .unwrap();
+    assert_eq!(body["mode"], "bm25");
+    assert_eq!(body["results"].as_array().unwrap().len(), 2);
+    assert_eq!(body["results"][0]["index"], 1);
+
+    // 2. PUT /kiln/config/aliases persists to isolated state_dir/kiln.toml and requires auth.
+    #[cfg(feature = "studio")]
+    {
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/kiln/config/aliases")
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"aliases":{"gpt-4o":"ornith:35b"}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/kiln/config/aliases")
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"aliases":{"gpt-4o":"ornith:35b"}}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let j: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(ok.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(j["aliases"]["gpt-4o"], "ornith:35b");
+        assert_eq!(j["saved"], true);
+    }
+
+    // 3. When require_api_auth is enabled, /rerank, /tokenize, and /infill reject unauthenticated calls.
+    let (st_auth, _dir2) = test_state_with(kiln_core::config::ServerConfig {
+        require_api_auth: true,
+        ..Default::default()
+    });
+    let app_auth = router(st_auth);
+    for uri in ["/rerank", "/tokenize", "/infill"] {
+        let res = app_auth
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::HOST, "127.0.0.1:11435")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "uri={uri}");
+    }
+}

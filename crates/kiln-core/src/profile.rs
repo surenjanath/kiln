@@ -41,6 +41,7 @@ pub struct Profile {
     pub reasoning: String,
     pub hybrid_ssm: bool,
     pub embedding: bool,
+    pub reranker: bool,
     /// Host prompt cache for evicted slot prefixes (MiB).
     pub cache_ram_mib: u64,
     /// Estimated resident bytes: weights + KV + SSM state + overhead.
@@ -72,6 +73,7 @@ pub fn choose(meta: &Metadata, model: &Model, ov: &ModelOverride, budget: u64) -
     let weights = model.size;
     let overhead = overhead(weights);
     let embedding = meta.is_embedding();
+    let reranker = meta.is_reranker();
     let hybrid_ssm = meta.is_hybrid_ssm();
     let is_moe = meta.expert_count().unwrap_or(0) > 0;
     let mut notes = vec![];
@@ -200,6 +202,7 @@ pub fn choose(meta: &Metadata, model: &Model, ov: &ModelOverride, budget: u64) -
         reasoning,
         hybrid_ssm,
         embedding,
+        reranker,
         cache_ram_mib,
         est_bytes,
         notes,
@@ -243,10 +246,14 @@ pub fn args(
         "-c",
         &p.total_ctx().to_string(),
     ]);
-    if p.embedding {
+    if p.embedding || p.reranker {
         // Non-causal models need the whole input in one ubatch.
         let ub = p.ctx_per_slot.to_string();
-        push(&["--embeddings", "-b", &ub, "-ub", &ub]);
+        if p.reranker {
+            push(&["--reranking", "--embeddings", "-b", &ub, "-ub", &ub]);
+        } else {
+            push(&["--embeddings", "-b", &ub, "-ub", &ub]);
+        }
     } else {
         push(&[
             "--jinja",
@@ -281,7 +288,16 @@ pub fn args(
             ]);
         }
         if let Some(dp) = draft_path {
-            push(&["-md", &dp.to_string_lossy(), "-ngld", "99"]);
+            push(&[
+                "-md",
+                &dp.to_string_lossy(),
+                "-ngld",
+                "99",
+                "--spec-draft-n-max",
+                "8",
+                "--spec-draft-p-min",
+                "0.4",
+            ]);
         }
         if p.reasoning != "auto" {
             push(&["--reasoning", &p.reasoning]);

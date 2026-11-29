@@ -475,6 +475,19 @@ impl Supervisor {
         cfg.clone()
     }
 
+    pub fn set_aliases(&self, aliases: std::collections::BTreeMap<String, String>) -> Config {
+        let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+        cfg.aliases = aliases
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let k = k.trim().to_string();
+                let v = v.trim().to_string();
+                (!k.is_empty() && !v.is_empty()).then_some((k, v))
+            })
+            .collect();
+        cfg.clone()
+    }
+
     pub fn set_server_defaults(
         &self,
         default_model: Option<String>,

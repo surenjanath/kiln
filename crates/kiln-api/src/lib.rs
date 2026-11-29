@@ -13,6 +13,7 @@ pub mod anthropic;
 pub mod bench_tune;
 #[cfg(feature = "studio")]
 pub mod doctor;
+pub mod extras;
 #[cfg(feature = "studio")]
 pub mod hf_pull;
 #[cfg(feature = "studio")]
@@ -43,7 +44,8 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use kiln_core::config::{home_dir, Config};
 use kiln_core::{
-    gguf, prefetch, slot_cache, Agent, AgentStore, KbStore, Model, Registry, Roots, Supervisor,
+    gguf, prefetch, resolve_model_with_routing, slot_cache, Agent, AgentStore, EmbedCache, KbStore,
+    Model, Registry, Roots, RouteMatch, Supervisor, VIRTUAL_TIERS,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -73,8 +75,10 @@ pub struct AppState {
     pub sup: Arc<Supervisor>,
     pub roots: Roots,
     pub registry: RwLock<Registry>,
+    registry_scanned_at: RwLock<Instant>,
     pub agents: AgentStore,
     pub kb: KbStore,
+    pub embed_cache: EmbedCache,
     pub config_path: std::path::PathBuf,
     pub chats_path: std::path::PathBuf,
     #[cfg(feature = "studio")]
@@ -142,8 +146,10 @@ impl AppState {
             sup,
             roots,
             registry: RwLock::new(registry),
+            registry_scanned_at: RwLock::new(Instant::now()),
             agents,
             kb,
+            embed_cache: EmbedCache::default(),
             config_path,
             chats_path,
             #[cfg(feature = "studio")]
@@ -156,15 +162,38 @@ impl AppState {
         })
     }
 
-    /// Resolve a model name, rescanning the stores once on a miss (models pulled while kiln runs).
-    pub async fn resolve(&self, name: &str) -> Option<Model> {
-        if let Some(m) = self.registry.read().await.resolve(name) {
-            return Some(m.clone());
+    /// Return a fresh `Registry` snapshot, rescanning disk at most once every 3 seconds unless `force` is set.
+    pub async fn registry_snapshot(&self, force: bool) -> Registry {
+        if !force {
+            let age = self.registry_scanned_at.read().await.elapsed();
+            if age < Duration::from_secs(3) {
+                return self.registry.read().await.clone();
+            }
         }
         let fresh = Registry::scan(&self.roots);
-        let found = fresh.resolve(name).cloned();
-        *self.registry.write().await = fresh;
-        found
+        *self.registry.write().await = fresh.clone();
+        *self.registry_scanned_at.write().await = Instant::now();
+        fresh
+    }
+
+    /// Resolve a model name with custom `[aliases]` and built-in smart virtual tiers
+    /// (`auto`, `fast`, `smart`, `code`, `embed`), rescanning disk once on a miss.
+    pub async fn resolve_routed(&self, name: &str, req: Option<&Value>) -> Option<RouteMatch> {
+        let cfg = self.sup.config_snapshot();
+        let budget = self.sup.budget();
+        {
+            let reg = self.registry.read().await;
+            if let Some(rm) = resolve_model_with_routing(name, req, &reg, &cfg, budget) {
+                return Some(rm);
+            }
+        }
+        let fresh = self.registry_snapshot(true).await;
+        resolve_model_with_routing(name, req, &fresh, &cfg, budget)
+    }
+
+    /// Resolve a model name (including aliases and virtual tiers), rescanning the stores once on a miss.
+    pub async fn resolve(&self, name: &str) -> Option<Model> {
+        self.resolve_routed(name, None).await.map(|r| r.model)
     }
 
     pub async fn first_servable_model(&self) -> Option<Model> {
@@ -191,14 +220,29 @@ impl AppState {
         self.first_servable_model().await
     }
 
-    /// Resolve either a `gem:<id>` / `agent:<id>` virtual model OR a normal GGUF model.
+    /// Resolve either a `gem:<id>` / `agent:<id>` virtual model, a smart tier (`auto`, `fast`,
+    /// `smart`, `code`, `embed`), a custom alias, OR a normal GGUF model.
     pub async fn resolve_with_agent(&self, name: &str) -> Option<(Model, Option<Agent>)> {
+        self.resolve_with_agent_for_req(name, None)
+            .await
+            .map(|(m, a, _)| (m, a))
+    }
+
+    /// Request-aware resolution returning `(model, optional_gem, optional_route_reason)`.
+    pub async fn resolve_with_agent_for_req(
+        &self,
+        name: &str,
+        req: Option<&Value>,
+    ) -> Option<(Model, Option<Agent>, Option<String>)> {
         if name.starts_with("gem:") || name.starts_with("agent:") {
             let agent = self.agents.get(name)?;
             let model = self.resolve_model_for_agent(&agent).await?;
-            return Some((model, Some(agent)));
+            let via = format!("gem:{}", agent.id);
+            return Some((model, Some(agent), Some(via)));
         }
-        self.resolve(name).await.map(|m| (m, None))
+        self.resolve_routed(name, req)
+            .await
+            .map(|r| (r.model, None, r.routed_via))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -255,10 +299,15 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/completions",
             post(|s, h, b| proxy(s, h, b, "/v1/completions")),
         )
-        .route(
-            "/v1/embeddings",
-            post(|s, h, b| proxy(s, h, b, "/v1/embeddings")),
-        )
+        .route("/v1/embeddings", post(extras::v1_embeddings))
+        .route("/v1/rerank", post(extras::v1_rerank))
+        .route("/rerank", post(extras::v1_rerank))
+        .route("/v1/tokenize", post(extras::v1_tokenize))
+        .route("/tokenize", post(extras::v1_tokenize))
+        .route("/v1/detokenize", post(extras::v1_detokenize))
+        .route("/detokenize", post(extras::v1_detokenize))
+        .route("/v1/infill", post(extras::v1_infill))
+        .route("/infill", post(extras::v1_infill))
         // OpenAI Responses API (`/v1/responses`) & Anthropic Messages API (`/v1/messages`)
         .route("/v1/responses", post(responses::v1_responses))
         .route("/v1/messages", post(anthropic::v1_messages))
@@ -324,6 +373,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/kiln/config", get(agents_api::get_config))
         .route("/kiln/config/server", put(agents_api::update_server_config))
         .route("/kiln/config/model", put(agents_api::update_model_config))
+        .route("/kiln/config/aliases", put(agents_api::update_aliases))
         .route("/kiln/benchmark/tune", post(bench_tune::benchmark_tune))
         .route(
             "/kiln/sandbox",
@@ -471,12 +521,15 @@ pub fn extract_timings(v: &Value) -> (u64, u64, u64, f64, f64, u64, u64) {
 }
 
 async fn v1_models(State(st): State<Arc<AppState>>) -> Json<Value> {
-    let fresh = Registry::scan(&st.roots);
+    let fresh = st.registry_snapshot(false).await;
+    let cfg = st.sup.config_snapshot();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut data: Vec<Value> = fresh
         .models
         .values()
         .filter(|m| m.servable())
         .map(|m| {
+            seen.insert(m.name.clone());
             let created = m
                 .modified
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -484,11 +537,27 @@ async fn v1_models(State(st): State<Arc<AppState>>) -> Json<Value> {
             json!({"id": m.name, "object": "model", "created": created, "owned_by": "kiln"})
         })
         .collect();
+    // Expose smart routing tiers (`auto`, `fast`, `smart`, `code`, `embed`) and user `[aliases]`.
+    if !data.is_empty() {
+        for &tier in VIRTUAL_TIERS {
+            if seen.insert(tier.to_string()) {
+                data.push(
+                    json!({"id": tier, "object": "model", "created": 0, "owned_by": "kiln-router"}),
+                );
+            }
+        }
+    }
+    for alias in cfg.aliases.keys() {
+        if seen.insert(alias.clone()) {
+            data.push(
+                json!({"id": alias, "object": "model", "created": 0, "owned_by": "kiln-alias"}),
+            );
+        }
+    }
     // Expose Custom Gems as virtual OpenAI models (`gem:<id>`) so any external agent can call them!
     for a in st.agents.list() {
         data.push(json!({"id": format!("gem:{}", a.id), "object": "model", "created": a.updated_at, "owned_by": "kiln-gem"}));
     }
-    *st.registry.write().await = fresh;
     Json(json!({"object": "list", "data": data}))
 }
 
@@ -516,13 +585,20 @@ async fn proxy(
             "missing \"model\"",
         );
     };
-    let Some((model, resolved_agent)) = st.resolve_with_agent(&name).await else {
+    let Some((model, resolved_agent, routed_via)) =
+        st.resolve_with_agent_for_req(&name, Some(&req)).await
+    else {
         return oai_error(
             StatusCode::NOT_FOUND,
             "not_found_error",
             format!("model '{name}' not found; see GET /v1/models"),
         );
     };
+    if routed_via.is_some() {
+        if let Some(obj) = req.as_object_mut() {
+            obj.insert("model".into(), json!(model.name));
+        }
+    }
     #[cfg(feature = "studio")]
     if let Some(agent) = &resolved_agent {
         agents_api::apply_agent_to_openai_req(&mut req, agent, &model.name);
@@ -599,6 +675,11 @@ async fn proxy(
         if let Some(v) = resp.headers().get(&h) {
             out = out.header(h, v.as_bytes());
         }
+    }
+    if let Some(ref via) = routed_via {
+        out = out
+            .header("x-kiln-routed-model", &model.name)
+            .header("x-kiln-route-via", via);
     }
 
     let slot_id = slot_guard.as_ref().map(|g| g.id_slot as i64).unwrap_or(-1);
@@ -759,6 +840,8 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
         "repo": version::REPO,
         "releases_url": version::RELEASES_URL,
         "default_model": cfg.server.default_model,
+        "aliases": cfg.aliases,
+        "embed_cache": st.embed_cache.snapshot(),
         "power": detect_power_status(),
         "uptime_secs": st.started.elapsed().as_secs(),
         "llama_server": st.sup.llama,
@@ -774,14 +857,44 @@ async fn kiln_status(State(st): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn kiln_models(State(st): State<Arc<AppState>>) -> Json<Value> {
-    let fresh = Registry::scan(&st.roots);
+    let fresh = st.registry_snapshot(true).await;
     let loaded_names: HashSet<String> =
         st.sup.status().await.into_iter().map(|b| b.model).collect();
-    let models: Vec<Value> = fresh
+    // Parse GGUF headers once per model so we can also auto-detect tokenizer-compatible
+    // smaller draft models for speculative decoding (`compatible_drafts`).
+    let metas: Vec<(&Model, Option<gguf::Metadata>)> = fresh
         .models
         .values()
         .map(|m| {
             let meta = m.path.as_deref().and_then(|p| gguf::read_metadata(p).ok());
+            (m, meta)
+        })
+        .collect();
+    let models: Vec<Value> = metas
+        .iter()
+        .map(|(m, meta)| {
+            let mut compatible_drafts: Vec<(u64, String)> = vec![];
+            if let Some(target_meta) = meta.as_ref() {
+                if m.servable() && !target_meta.is_embedding() && !target_meta.is_reranker() {
+                    for (cand, cand_meta) in &metas {
+                        if cand.name == m.name || !cand.servable() {
+                            continue;
+                        }
+                        // Require candidate to be substantially smaller (<= 45% of target size)
+                        // and share the exact GGUF tokenizer + architecture family.
+                        if cand.size > 0
+                            && cand.size <= (m.size * 45) / 100
+                            && cand_meta
+                                .as_ref()
+                                .is_some_and(|cm| cm.is_draft_compatible_with(target_meta))
+                        {
+                            compatible_drafts.push((cand.size, cand.name.clone()));
+                        }
+                    }
+                }
+            }
+            compatible_drafts.sort_by_key(|(sz, _)| *sz);
+            let drafts: Vec<String> = compatible_drafts.into_iter().map(|(_, n)| n).collect();
             json!({
                 "name": m.name,
                 "source": m.source,
@@ -794,10 +907,12 @@ async fn kiln_models(State(st): State<Arc<AppState>>) -> Json<Value> {
                 "context_length": meta.as_ref().and_then(|g| g.context_length()),
                 "supports_thinking": meta.as_ref().is_some_and(|g| g.supports_thinking()),
                 "is_moe": meta.as_ref().is_some_and(|g| g.expert_count().unwrap_or(0) > 0),
+                "is_embedding": meta.as_ref().is_some_and(|g| g.is_embedding()),
+                "is_reranker": meta.as_ref().is_some_and(|g| g.is_reranker()),
+                "compatible_drafts": drafts,
             })
         })
         .collect();
-    *st.registry.write().await = fresh;
     Json(json!({"models": models}))
 }
 
@@ -836,6 +951,13 @@ async fn prometheus_metrics(State(st): State<Arc<AppState>>) -> Response {
         "# HELP kiln_memory_budget_bytes Configured memory budget in bytes.\n# TYPE kiln_memory_budget_bytes gauge\nkiln_memory_budget_bytes {}\n",
         st.sup.budget()
     ));
+    let ec = st.embed_cache.snapshot();
+    out.push_str(&format!(
+        "kiln_embed_cache_entries {}\n\
+         kiln_embed_cache_hits_total {}\n\
+         kiln_embed_cache_misses_total {}\n",
+        ec.entries, ec.hits, ec.misses
+    ));
     for b in &backends {
         let lbl = b.model.replace('\\', "\\\\").replace('"', "\\\"");
         let hst = b.health_state.replace('"', "");
@@ -849,6 +971,7 @@ async fn prometheus_metrics(State(st): State<Arc<AppState>>) -> Response {
              kiln_model_queued_waiters{{model=\"{lbl}\"}} {}\n\
              kiln_model_restarts_total{{model=\"{lbl}\"}} {}\n\
              kiln_model_slot_session_hits_total{{model=\"{lbl}\"}} {}\n\
+             kiln_model_radix_prefix_hits_total{{model=\"{lbl}\"}} {}\n\
              kiln_model_disk_cache_hits_total{{model=\"{lbl}\"}} {}\n\
              kiln_model_health_state{{model=\"{lbl}\",state=\"{hst}\"}} 1\n",
             b.telemetry.prompt_tokens,
@@ -860,6 +983,7 @@ async fn prometheus_metrics(State(st): State<Arc<AppState>>) -> Response {
             b.queued_waiters,
             b.restarts,
             b.telemetry.slot_session_hits,
+            b.telemetry.radix_prefix_hits,
             b.telemetry.disk_cache_hits,
         ));
     }

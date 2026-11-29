@@ -775,6 +775,28 @@ pub async fn update_server_config(
 }
 
 #[derive(Deserialize)]
+pub struct AliasesReq {
+    pub aliases: std::collections::BTreeMap<String, String>,
+}
+
+/// `PUT /kiln/config/aliases` — save custom model aliases (e.g. `gpt-4o -> ornith:35b`) to `kiln.toml`.
+pub async fn update_aliases(
+    State(st): State<Arc<AppState>>,
+    Json(req): Json<AliasesReq>,
+) -> Response {
+    let cfg = st.sup.set_aliases(req.aliases);
+    let path = &st.config_path;
+    let saved = cfg.save(path).is_ok();
+    Json(json!({
+        "aliases": cfg.aliases,
+        "saved": saved,
+        "path": path,
+        "config": cfg,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
 pub struct HfQuery {
     pub q: String,
 }
