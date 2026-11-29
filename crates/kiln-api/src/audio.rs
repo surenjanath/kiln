@@ -27,6 +27,7 @@ fn find_bin(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn map_macos_voice(voice: &str) -> &str {
     match voice.trim().to_ascii_lowercase().as_str() {
         "" | "alloy" | "nova" | "shimmer" | "samantha" => "Samantha",
