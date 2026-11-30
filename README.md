@@ -2,6 +2,10 @@
 
 A single Rust binary that serves your existing Ollama & Hugging Face GGUF models in place (zero copies) behind drop-in **OpenAI (`/v1/*`)**, **Ollama (`/api/*`)**, and **Anthropic (`/v1/messages`)** APIs — engineered specifically to stop multi-agent prompt-cache thrashing.
 
+![Kiln Studio chat with a local qwen2.5:3b model](docs/images/chat.png)
+
+**[Watch the walkthrough (1:45)](https://www.reddit.com/r/SideProject/comments/1y8w8yz/i_built_kiln_a_local_llm_server_in_rust_that/)** · **[Download the latest release](https://github.com/surenjanath/kiln/releases/latest)** · [See more screenshots](#screenshots)
+
 ## Why kiln exists
 
 1. **Zero prompt-cache thrashing (`SlotRouter`)**: Every conversation is pinned to its own `id_slot` by hashing its root (`tools + system + first user message`). Interleaved agents stay on their own slots instead of evicting each other's KV cache on every turn.
@@ -36,11 +40,21 @@ python3 bench/bench.py --model ornith:35b --runs 3 \
 ## Quick start
 
 ### Requirements
-- Rust toolchain (`cargo`)
+- Rust toolchain (`cargo`), only if you build from source
 - `llama.cpp` (`brew install llama.cpp` — minimum build `5000`; `kiln doctor` verifies exact flags & version)
 - Existing GGUF models in `~/.ollama/models`, `~/.cache/huggingface/hub`, or custom folders in `~/.config/kiln/kiln.toml`
 
-### Build & run
+### Download
+
+Install `llama.cpp` first, then download the latest version for your system from [GitHub Releases](https://github.com/surenjanath/kiln/releases/latest):
+
+- **macOS (Apple Silicon and Intel):** unzip it and move `Kiln.app` to `/Applications`. If macOS blocks the app the first time, right-click it and choose **Open**.
+- **Linux x64:** extract it, put `kiln` on your `PATH`, then run `kiln serve`.
+- **Windows x64:** unzip it, then run `kiln.exe serve`.
+
+Kiln Studio opens at `http://127.0.0.1:11435/`.
+
+### Build from source
 
 ```bash
 # Full build (inference server + Kiln Studio web UI & MCP)
@@ -72,6 +86,22 @@ See [SECURITY.md](SECURITY.md) for the complete security model:
 
 The default `studio` feature bundles the modular **Kiln Studio** web workbench (Chat, Autonomous 4-Stage Deep Research, Custom Gems, Local BM25 Knowledge Base, Sandboxed Swarm, Model Arena, Model Tuner & HF GGUF Downloader, and native MCP server) plus `Kiln.app` (`./scripts/build-macos-app.sh`). See [docs/STUDIO.md](docs/STUDIO.md) for the full feature guide.
 
+### Screenshots
+
+Taken in Kiln 0.18.1 using a demo profile and `qwen2.5:3b`.
+
+**Dashboard:** memory use, cache reuse, speed and live slots. This follows a short demo with two agents sharing a long prompt, so the 99% hit rate isn't a benchmark result. It doesn't count the first time Kiln processed the shared prompt.
+
+![Kiln Studio dashboard showing memory use, cache hit rate, decode speed and live slots](docs/images/dashboard.png)
+
+**Swarm:** splits a task between up to four workers, then checks the results. It's shown here before a task starts.
+
+![Kiln Studio Swarm diagram with an orchestrator, four workers and a verifier](docs/images/swarm.png)
+
+**Gems:** custom assistants with their own instructions, tools and reference files.
+
+![Kiln Studio Gem editor with the Coding Partner Gem open](docs/images/gems.png)
+
 ## CLI commands
 
 ```bash
@@ -82,6 +112,9 @@ kiln serve [--port 11435] [--preload ornith:35b] [--allow-shell-exec]
 kiln run ornith:35b "Explain Rust lifetimes" [--think]
 kiln warm ornith:35b                  # parallel NVMe page-cache prefetch + GPU load
 kiln ps                               # live slots, RSS, cache hit %, tok/s
+kiln top                              # live terminal monitor
+kiln chat [model]                     # chat in the terminal
+kiln alias set gpt-4o ornith:35b      # use another name for a local model
 kiln stop ornith:35b                  # unload a model
 kiln bench ornith:35b --against ollama
 kiln ui / kiln app / kiln about / kiln update / kiln install
